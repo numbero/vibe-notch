@@ -46,7 +46,7 @@ actor ConversationParser {
     static let shared = ConversationParser()
 
     /// Logger for conversation parser (nonisolated static for cross-context access)
-    nonisolated static let logger = Logger(subsystem: "com.claudeisland", category: "Parser")
+    nonisolated static let logger = AppLogger.files
 
     /// Shared ISO8601 date formatter (expensive to create, reused across all message parsing)
     nonisolated private static let isoFormatter: ISO8601DateFormatter = {
@@ -143,9 +143,14 @@ actor ConversationParser {
         let formatter = Self.isoFormatter
 
         // First pass: collect usage from all assistant messages
+        var parseFailures = 0
         for line in lines {
-            guard let lineData = line.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+            guard let lineData = line.data(using: .utf8) else {
+                parseFailures += 1
+                continue
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                parseFailures += 1
                 continue
             }
 
@@ -157,6 +162,9 @@ actor ConversationParser {
                 usage.cacheReadTokens += usageDict["cache_read_input_tokens"] as? Int ?? 0
                 usage.cacheCreationTokens += usageDict["cache_creation_input_tokens"] as? Int ?? 0
             }
+        }
+        if parseFailures > 0 {
+            Self.logger.debug("Token extraction: \(parseFailures) lines failed to parse")
         }
 
         for line in lines {

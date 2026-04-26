@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os.log
 import UserNotifications
 
 /// Manages system notifications for task completion events
@@ -24,10 +25,10 @@ actor SystemNotificationService {
         let center = UNUserNotificationCenter.current()
         do {
             let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
-            print("Notification authorization granted: \(granted)")
+            AppLogger.notifications.info("Notification authorization granted: \(granted)")
             return granted
         } catch {
-            print("Notification authorization error: \(error)")
+            AppLogger.notifications.error("Notification authorization error: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }
@@ -42,18 +43,17 @@ actor SystemNotificationService {
 
     /// Send a notification when a Claude task completes
     func sendTaskCompletionNotification(sessionTitle: String? = nil) async {
-        print("=== sendTaskCompletionNotification called ===")
+        AppLogger.notifications.debug("Sending task completion notification")
 
         // Check authorization
         let status = await checkAuthorizationStatus()
-        print("Current authorization status: \(status.rawValue)")
+        AppLogger.notifications.debug("Authorization status: \(status.rawValue)")
 
         if status != .authorized && status != .provisional {
-            print("Not authorized, requesting authorization...")
+            AppLogger.notifications.info("Not authorized, requesting authorization...")
             let authorized = await requestAuthorization()
-            print("Authorization result: \(authorized)")
             if !authorized {
-                print("Notifications not authorized, skipping notification")
+                AppLogger.notifications.warning("Notifications not authorized, skipping notification")
                 return
             }
         }
@@ -61,9 +61,8 @@ actor SystemNotificationService {
         // Throttle notifications - don't send too frequently
         if let lastTime = lastNotificationTime {
             let elapsed = Date().timeIntervalSince(lastTime)
-            print("Time since last notification: \(elapsed)s")
             if elapsed < minNotificationInterval {
-                print("Throttled, skipping")
+                AppLogger.notifications.debug("Throttled, skipping notification (elapsed: \(elapsed)s)")
                 return
             }
         }
@@ -81,8 +80,8 @@ actor SystemNotificationService {
             content.sound = UNNotificationSound(named: UNNotificationSoundName(rawValue: "\(soundName).aiff"))
         }
 
-        print("Notification title: \(content.title)")
-        print("Notification body: \(content.body)")
+        AppLogger.notifications.debug("Notification title: \(content.title, privacy: .public)")
+        AppLogger.notifications.debug("Notification body: \(content.body, privacy: .public)")
 
         // Create trigger (immediate delivery)
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 0.1, repeats: false)
@@ -94,9 +93,9 @@ actor SystemNotificationService {
         // Send notification
         do {
             try await UNUserNotificationCenter.current().add(request)
-            print("✅ Task completion notification sent successfully")
+            AppLogger.notifications.info("Task completion notification sent successfully")
         } catch {
-            print("❌ Failed to send notification: \(error)")
+            AppLogger.notifications.error("Failed to send notification: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -117,6 +116,6 @@ actor SystemNotificationService {
         let request = UNNotificationRequest(identifier: requestId, content: content, trigger: trigger)
 
         try? await UNUserNotificationCenter.current().add(request)
-        print("✅ Permission notification sent")
+        AppLogger.notifications.info("Permission notification sent for tool: \(toolName, privacy: .public)")
     }
 }

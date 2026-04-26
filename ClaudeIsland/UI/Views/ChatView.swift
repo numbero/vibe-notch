@@ -20,6 +20,7 @@ struct ChatView: View {
     @State private var isLoading: Bool = true
     @State private var hasLoadedOnce: Bool = false
     @State private var shouldScrollToBottom: Bool = false
+    @State private var hasScrolledOnAppear: Bool = false
     @State private var isAutoscrollPaused: Bool = false
     @State private var newMessageCount: Int = 0
     @State private var previousHistoryCount: Int = 0
@@ -100,6 +101,8 @@ struct ChatView: View {
             if ChatHistoryManager.shared.isLoaded(sessionId: sessionId) {
                 history = ChatHistoryManager.shared.history(for: sessionId)
                 isLoading = false
+                // Scroll to bottom on initial load
+                shouldScrollToBottom = true
                 return
             }
 
@@ -109,6 +112,18 @@ struct ChatView: View {
 
             withAnimation(.easeOut(duration: 0.2)) {
                 isLoading = false
+            }
+            // Scroll to bottom on first load
+            shouldScrollToBottom = true
+        }
+        .onAppear {
+            // If we already have cached history, scroll to bottom on first appear
+            if !hasScrolledOnAppear && !history.isEmpty {
+                hasScrolledOnAppear = true
+                // Small delay to ensure ScrollViewReader is ready
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    shouldScrollToBottom = true
+                }
             }
         }
         .onReceive(ChatHistoryManager.shared.$histories) { histories in
@@ -274,70 +289,63 @@ struct ChatView: View {
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 16) {
-                    // Invisible anchor at bottom (first due to flip)
-                    Color.clear
-                        .frame(height: 1)
-                        .id("bottom")
-
-                    // Processing indicator at bottom (first due to flip)
-                    if isProcessing {
-                        ProcessingIndicatorView(turnId: lastUserMessageId)
-                            .padding(.horizontal, 16)
-                            .scaleEffect(x: 1, y: -1)
-                            .transition(.asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.95)).combined(with: .offset(y: -4)),
-                                removal: .opacity
-                            ))
-                    }
-
-                    ForEach(history.reversed()) { item in
+                VStack(spacing: 16) {
+                    ForEach(history) { item in
                         MessageItemView(item: item, sessionId: sessionId)
                             .padding(.horizontal, 16)
-                            .scaleEffect(x: 1, y: -1)
                             .transition(.asymmetric(
                                 insertion: .opacity.combined(with: .scale(scale: 0.98)),
                                 removal: .opacity
                             ))
                     }
+
+                    if isProcessing {
+                        ProcessingIndicatorView(turnId: lastUserMessageId)
+                            .padding(.horizontal, 16)
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.95)).combined(with: .offset(y: 4)),
+                                removal: .opacity
+                            ))
+                    }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id("bottom")
                 }
                 .padding(.top, 20)
                 .padding(.bottom, 20)
                 .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isProcessing)
                 .animation(.spring(response: 0.3, dampingFraction: 0.8), value: history.count)
             }
-            .scaleEffect(x: 1, y: -1)
+            .defaultScrollAnchor(.bottom)
+            .task(id: history.isEmpty) {
+                // Scroll to bottom when content first becomes available.
+                // task(id:) re-fires when history transitions from empty to non-empty.
+                guard !history.isEmpty else { return }
+                // Yield once so SwiftUI completes layout before we scroll.
+                await Task.yield()
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                // Check if we're near the top of the content (which is bottom in inverted view)
-                // contentOffset.y near 0 means at bottom, larger means scrolled up
-                geometry.contentOffset.y < 50
+                geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height < 50
             } action: { wasAtBottom, isNowAtBottom in
                 if wasAtBottom && !isNowAtBottom {
-                    // User scrolled away from bottom
                     pauseAutoscroll()
                 } else if !wasAtBottom && isNowAtBottom && isAutoscrollPaused {
-                    // User scrolled back to bottom
                     resumeAutoscroll()
                 }
             }
             .onChange(of: shouldScrollToBottom) { _, shouldScroll in
                 if shouldScroll {
-                    withAnimation(.easeOut(duration: 0.3)) {
-                        // In inverted scroll, use .bottom anchor to scroll to the visual bottom
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
+                    proxy.scrollTo("bottom", anchor: .bottom)
                     shouldScrollToBottom = false
                     resumeAutoscroll()
                 }
             }
-            // New messages indicator overlay
             .overlay(alignment: .bottom) {
                 if isAutoscrollPaused && newMessageCount > 0 {
                     NewMessagesIndicator(count: newMessageCount) {
-                        withAnimation(.easeOut(duration: 0.3)) {
-                            // In inverted scroll, use .bottom anchor to scroll to the visual bottom
-                            proxy.scrollTo("bottom", anchor: .bottom)
-                        }
+                        proxy.scrollTo("bottom", anchor: .bottom)
                         resumeAutoscroll()
                     }
                     .padding(.bottom, 16)
@@ -649,7 +657,6 @@ struct ProcessingIndicatorView: View {
     private let baseText: String
 
     @State private var dotCount: Int = 1
-    private let timer = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
 
     /// Use a turnId to select text consistently per user turn
     init(turnId: String = "") {
@@ -673,8 +680,12 @@ struct ProcessingIndicatorView: View {
 
             Spacer()
         }
-        .onReceive(timer) { _ in
-            dotCount = (dotCount % 3) + 1
+        .task {
+            // Dot animation - automatically cancelled when view disappears
+            while !Task.isCancelled {
+                dotCount = (dotCount % 3) + 1
+                try? await Task.sleep(for: .milliseconds(400))
+            }
         }
     }
 }

@@ -6,6 +6,9 @@
 //
 
 import Foundation
+import os.log
+
+private let logger = AppLogger.hooks
 
 struct HookInstaller {
 
@@ -14,18 +17,33 @@ struct HookInstaller {
         let hooksDir = ClaudePaths.hooksDir
         let pythonScript = hooksDir.appendingPathComponent("claude-island-state.py")
 
-        try? FileManager.default.createDirectory(
-            at: hooksDir,
-            withIntermediateDirectories: true
-        )
+        do {
+            try FileManager.default.createDirectory(
+                at: hooksDir,
+                withIntermediateDirectories: true
+            )
+        } catch {
+            logger.error("Failed to create hooks directory: \(error.localizedDescription, privacy: .public)")
+        }
 
         if let bundled = Bundle.main.url(forResource: "claude-island-state", withExtension: "py") {
-            try? FileManager.default.removeItem(at: pythonScript)
-            try? FileManager.default.copyItem(at: bundled, to: pythonScript)
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o755],
-                ofItemAtPath: pythonScript.path
-            )
+            do {
+                try FileManager.default.removeItem(at: pythonScript)
+            } catch {
+                // File may not exist, that's okay
+            }
+            do {
+                try FileManager.default.copyItem(at: bundled, to: pythonScript)
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o755],
+                    ofItemAtPath: pythonScript.path
+                )
+                logger.info("Hook script installed successfully")
+            } catch {
+                logger.error("Failed to install hook script: \(error.localizedDescription, privacy: .public)")
+            }
+        } else {
+            logger.warning("Bundled hook script not found")
         }
 
         updateSettings(at: ClaudePaths.settingsFile)
@@ -88,11 +106,15 @@ struct HookInstaller {
 
         json["hooks"] = hooks
 
-        if let data = try? JSONSerialization.data(
-            withJSONObject: json,
-            options: [.prettyPrinted, .sortedKeys]
-        ) {
-            try? data.write(to: settingsURL)
+        do {
+            let data = try JSONSerialization.data(
+                withJSONObject: json,
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try data.write(to: settingsURL)
+            logger.info("Settings file updated successfully")
+        } catch {
+            logger.error("Failed to write settings file: \(error.localizedDescription, privacy: .public)")
         }
     }
 

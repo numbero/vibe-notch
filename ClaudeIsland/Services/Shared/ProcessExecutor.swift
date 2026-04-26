@@ -2,7 +2,7 @@
 //  ProcessExecutor.swift
 //  ClaudeIsland
 //
-//  Shared utility for executing shell commands with proper error handling
+//  Shared utility for executing shell commands with proper error handling and timeout support
 //
 
 import Foundation
@@ -14,6 +14,7 @@ enum ProcessExecutorError: Error, LocalizedError {
     case invalidOutput(command: String)
     case commandNotFound(String)
     case launchFailed(command: String, underlying: Error)
+    case timeout(command: String, timeoutSeconds: Double)
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +27,8 @@ enum ProcessExecutorError: Error, LocalizedError {
             return "Command not found: \(command)"
         case .launchFailed(let command, let underlying):
             return "Failed to launch '\(command)': \(underlying.localizedDescription)"
+        case .timeout(let command, let timeoutSeconds):
+            return "Command '\(command)' timed out after \(timeoutSeconds)s"
         }
     }
 }
@@ -39,11 +42,15 @@ struct ProcessResult: Sendable {
     var isSuccess: Bool { exitCode == 0 }
 }
 
+/// Default timeout for process execution (2 seconds)
+let DefaultProcessTimeout: Double = 2.0
+
 /// Protocol for executing shell commands (enables testing)
 protocol ProcessExecuting: Sendable {
     func run(_ executable: String, arguments: [String]) async throws -> String
     func runWithResult(_ executable: String, arguments: [String]) async -> Result<ProcessResult, ProcessExecutorError>
     func runSync(_ executable: String, arguments: [String]) -> Result<String, ProcessExecutorError>
+    func runWithTimeout(_ executable: String, arguments: [String], timeoutSeconds: Double) async -> Result<ProcessResult, ProcessExecutorError>
 }
 
 /// Default implementation using Foundation.Process
@@ -52,13 +59,13 @@ actor ProcessExecutor: ProcessExecuting {
     nonisolated(unsafe) static let shared = ProcessExecutor()
 
     /// Logger for process execution (nonisolated static for cross-context access)
-    nonisolated static let logger = Logger(subsystem: "com.claudeisland", category: "ProcessExecutor")
+    nonisolated static let logger = AppLogger.tmux
 
     private init() {}
 
     /// Run a command asynchronously and return output (throws on failure)
     func run(_ executable: String, arguments: [String]) async throws -> String {
-        let result = await runWithResult(executable, arguments: arguments)
+        let result = await runWithTimeout(executable, arguments: arguments, timeoutSeconds: DefaultProcessTimeout)
         switch result {
         case .success(let processResult):
             return processResult.output
@@ -69,6 +76,11 @@ actor ProcessExecutor: ProcessExecuting {
 
     /// Run a command asynchronously and return a full Result with exit code and stderr
     func runWithResult(_ executable: String, arguments: [String]) async -> Result<ProcessResult, ProcessExecutorError> {
+        await runWithTimeout(executable, arguments: arguments, timeoutSeconds: DefaultProcessTimeout)
+    }
+
+    /// Run a command with explicit timeout
+    func runWithTimeout(_ executable: String, arguments: [String], timeoutSeconds: Double) async -> Result<ProcessResult, ProcessExecutorError> {
         await withCheckedContinuation { continuation in
             let process = Process()
             let stdoutPipe = Pipe()
@@ -79,9 +91,26 @@ actor ProcessExecutor: ProcessExecuting {
             process.standardOutput = stdoutPipe
             process.standardError = stderrPipe
 
+            // Set up timeout timer
+            let timeoutTimer = Timer.scheduledTimer(withTimeInterval: timeoutSeconds, repeats: false) { _ in
+                Self.logger.warning("Command timed out: \(executable, privacy: .public) - terminating after \(timeoutSeconds)s")
+                if process.isRunning {
+                    process.terminate()
+                }
+            }
+
             do {
                 try process.run()
                 process.waitUntilExit()
+
+                // Cancel timeout timer if process completed
+                timeoutTimer.invalidate()
+
+                // Check if process was terminated due to timeout
+                if process.terminationStatus == -15 { // SIGTERM
+                    continuation.resume(returning: .failure(.timeout(command: executable, timeoutSeconds: timeoutSeconds)))
+                    return
+                }
 
                 let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
                 let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
@@ -106,6 +135,7 @@ actor ProcessExecutor: ProcessExecuting {
                     )))
                 }
             } catch let error as NSError {
+                timeoutTimer.invalidate()
                 if error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
                     Self.logger.error("Command not found: \(executable, privacy: .public)")
                     continuation.resume(returning: .failure(.commandNotFound(executable)))
@@ -114,6 +144,7 @@ actor ProcessExecutor: ProcessExecuting {
                     continuation.resume(returning: .failure(.launchFailed(command: executable, underlying: error)))
                 }
             } catch {
+                timeoutTimer.invalidate()
                 Self.logger.error("Failed to launch command: \(executable, privacy: .public) - \(error.localizedDescription, privacy: .public)")
                 continuation.resume(returning: .failure(.launchFailed(command: executable, underlying: error)))
             }
@@ -132,11 +163,32 @@ actor ProcessExecutor: ProcessExecuting {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
+        // Set up timeout for sync execution using DispatchSemaphore
+        let timeoutSemaphore = DispatchSemaphore(value: 0)
+        var timedOut = false
+        let timeoutQueue = DispatchQueue.global()
+
+        timeoutQueue.asyncAfter(deadline: .now() + DefaultProcessTimeout) {
+            if process.isRunning {
+                timedOut = true
+                process.terminate()
+            }
+            timeoutSemaphore.signal()
+        }
+
         do {
             try process.run()
+
+            // Wait for process with timeout check
+            _ = timeoutSemaphore.wait(timeout: .now() + DefaultProcessTimeout + 0.5)
+
+            if timedOut {
+                Self.logger.warning("Sync command timed out: \(executable, privacy: .public)")
+                return .failure(.timeout(command: executable, timeoutSeconds: DefaultProcessTimeout))
+            }
+
             let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
             let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
 
             let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
             let stderr = String(data: stderrData, encoding: .utf8)

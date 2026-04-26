@@ -7,6 +7,7 @@
 
 import ApplicationServices
 import Combine
+import os.log
 import SwiftUI
 import ServiceManagement
 import Sparkle
@@ -76,7 +77,7 @@ struct NotchMenuView: View {
                             launchAtLogin = true
                         }
                     } catch {
-                        print("Failed to toggle launch at login: \(error)")
+                        AppLogger.settings.error("Failed to toggle launch at login: \(error.localizedDescription, privacy: .public)")
                     }
                 }
 

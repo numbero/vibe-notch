@@ -15,9 +15,6 @@ struct ClaudeCrabIcon: View {
 
     @State private var legPhase: Int = 0
 
-    // Timer for leg animation
-    private let legTimer = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
-
     init(size: CGFloat = 16, color: Color = Color(red: 0.85, green: 0.47, blue: 0.34), animateLegs: Bool = false) {
         self.size = size
         self.color = color
@@ -84,9 +81,13 @@ struct ClaudeCrabIcon: View {
             context.fill(rightEye, with: .color(.black))
         }
         .frame(width: size * (66.0 / 52.0), height: size)
-        .onReceive(legTimer) { _ in
-            if animateLegs {
+        .task(id: animateLegs) {
+            // Only animate when animateLegs is true
+            guard animateLegs else { return }
+            // Use Task with Timer-like delay - automatically cancelled when view disappears
+            while !Task.isCancelled {
                 legPhase = (legPhase + 1) % 4
+                try? await Task.sleep(for: .milliseconds(150))
             }
         }
     }

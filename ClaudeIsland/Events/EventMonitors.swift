@@ -39,9 +39,17 @@ class EventMonitors {
         mouseDraggedMonitor?.start()
     }
 
-    deinit {
+    /// Stop all monitors - call from AppDelegate.applicationWillTerminate
+    func stopAll() {
         mouseMoveMonitor?.stop()
+        mouseMoveMonitor = nil
         mouseDownMonitor?.stop()
+        mouseDownMonitor = nil
         mouseDraggedMonitor?.stop()
+        mouseDraggedMonitor = nil
+    }
+
+    deinit {
+        stopAll()
     }
 }

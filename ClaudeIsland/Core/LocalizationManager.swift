@@ -37,7 +37,10 @@ class LocalizationManager: ObservableObject {
 
     @Published var language: AppLanguage {
         didSet {
-            UserDefaults.standard.set(language.rawValue, forKey: Self.languageKey)
+            // Ensure UserDefaults write happens safely
+            DispatchQueue.main.async {
+                UserDefaults.standard.set(self.language.rawValue, forKey: Self.languageKey)
+            }
         }
     }
 

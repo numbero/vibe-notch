@@ -68,7 +68,11 @@ struct StatusBarContentView: View {
 
     @ViewBuilder
     private var contentView: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        // Each child manages its own ScrollView. Wrapping them in another
+        // ScrollView would let the inner content expand to its intrinsic
+        // size and break inner scroll behavior — notably ChatView's
+        // .defaultScrollAnchor(.bottom), which would otherwise pin to top.
+        Group {
             switch viewModel.contentType {
             case .instances:
                 ClaudeInstancesView(

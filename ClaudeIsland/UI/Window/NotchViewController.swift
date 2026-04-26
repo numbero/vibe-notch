@@ -32,7 +32,7 @@ class NotchViewController: NSViewController {
     }
 
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+        preconditionFailure("NotchViewController does not support coder-based initialization; use init(viewModel:) instead.")
     }
 
     override func loadView() {

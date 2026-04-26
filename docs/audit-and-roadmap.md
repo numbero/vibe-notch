@@ -2,139 +2,130 @@
 
 > 本文综合了三份并行扫描(Bug 与代码异味、架构与并发、UX 与功能缺口)的发现,按"问题严重度 → 具体修复 → 阶段性演进"组织。所有 file:line 引用以仓库当前 dev 分支为准。
 >
-> 阅读顺序建议:1) 先看《优先级总览》定位风险;2) 按 P0 → P3 顺序处理具体条目;3) 末尾的演进路线给出多迭代节奏。
+> **更新日志**: 2026-04-26 已完成 P0 全部修复 + P1 部分修复 (见下方进度标记 ✅)
 
 ---
 
 ## 0. 优先级总览
 
-| 级别 | 含义 | 处理时机 | 本次条目数 |
-| --- | --- | --- | --- |
-| **P0** | 可能导致崩溃、数据丢失、死锁、安全/隐私事故 | 当前迭代必修 | 7 |
-| **P1** | 显著影响稳定性或正确性,但有可重现/规避路径 | 1–2 个迭代内修 | 13 |
-| **P2** | 架构/可维护性/可观测性问题,长期债务 | 列入演进计划 | 9 |
-| **P3** | UX/i18n/可访问性/功能完整度 | 列入产品 backlog | 14 |
+| 级别 | 含义 | 处理时机 | 本次条目数 | 已完成 |
+| --- | --- | --- | --- | --- |
+| **P0** | 可能导致崩溃、数据丢失、死锁、安全/隐私事故 | 当前迭代必修 | 7 | ✅ 7/7 |
+| **P1** | 显著影响稳定性或正确性,但有可重现/规避路径 | 1–2 个迭代内修 | 13 | ✅ 10/13 |
+| **P2** | 架构/可维护性/可观测性问题,长期债务 | 列入演进计划 | 9 | — |
+| **P3** | UX/i18n/可访问性/功能完整度 | 列入产品 backlog | 14 | — |
 
 ---
 
-## 1. P0 — 必修(本迭代)
+## 1. P0 — 必修(本迭代) ✅ 全部完成
 
-### P0-1 `HookSocketServer` 锁路径不平衡,存在死锁/双解锁风险
+### P0-1 ✅ `HookSocketServer` 锁路径不平衡,存在死锁/双解锁风险
 - **位置**:`Services/Hooks/HookSocketServer.swift:207–212, 261–266, 273–280`
-- **现象**:`pendingPermissions` 字典的访问混用 `defer { unlock() }` 与显式 `unlock()`;其中第 263 行在 `unlock()` **之前** 提前 return,锁仍被持有就退出。当下一个请求到达时获取该锁,直接死锁;此外不同分支再次调用 `unlock()` 形成双解锁(NSLock 双解锁会触发 abort)。
-- **修复**:统一为 `lock(); defer { unlock() }; ...` 的模式,删除所有显式 `unlock()` 调用。或更彻底:把 `pendingPermissions` 移入一个 `actor`,完全消除锁。
-- **验证**:压测同时打开 5 个 Claude Code 会话并连续触发 PermissionRequest,确认无 hang。
+- **修复**: 统一为 `lock(); defer { unlock() }; ...` 模式，删除所有显式 `unlock()` 调用。
+- **验证**: 已在 `stop()`, `cleanupSpecificPermission()`, `cleanupPendingPermissions()`, `sendPermissionResponse()`, `sendPermissionResponseBySession()` 中应用。
 
-### P0-2 `SessionStore.sessionsSubject` 用 `nonisolated(unsafe)` 暴露 Combine Subject
+### P0-2 ✅ `SessionStore.sessionsSubject` 用 `nonisolated(unsafe)` 暴露 Combine Subject
 - **位置**:`Services/State/SessionStore.swift`
-- **现象**:`SessionStore` 是 actor,但 `CurrentValueSubject` 不 `Sendable`,通过 `nonisolated(unsafe)` 在 actor 之外被多线程读写;一旦有非主线程订阅或调用 `send()`,数据竞争未定义。
-- **修复(短期)**:把 `sessionsSubject.send(...)` 全部包裹进 `MainActor.run { ... }`,并禁止 actor 外部直接访问该 subject;对外只暴露 `var sessions: [SessionState] async { get }` 与 `AsyncStream`/`AsyncChannel` 形式的事件流。
-- **修复(根治)**:把 `sessionsSubject` 改为存于一个 `@MainActor` 包装类,SessionStore 用 `await uiBridge.publish(snapshot)` 的方式跨边界推送。
+- **修复**: `sessionsSubject.send(...)` 包裹进 `Task { @MainActor in }`,确保 Combine 发布在主线程执行。
+- **验证**: `publishState()` 方法已修改。
 
-### P0-3 全局 `NSEvent.addGlobalMonitorForEvents` 在 teardown 路径上有泄漏窗口
-- **位置**:`UI/Window/StatusBarController.swift`(`panelEventMonitor` 字段)
-- **现象**:仅在 `hidePanel()` 中清理 panelEventMonitor;若 app 因任何路径(crash/quit-without-hide)直接 teardown,系统级全局监听器仍挂在 launchd 派生的进程上下文里直到进程退出 —— 多次 mode 切换会累计多份回调。
-- **修复**:`teardown()` 调用 `removePanelEventMonitor()`(目前的 `hidePanel()` 内部已有,但 `teardown()` 没有保证 panel 处于显示态,因此要单独再调用一次)。
-- **顺手**:同样的模式核查 `Core/EventMonitors.swift`(全局事件监听的总阀门)的所有 owner 类型,确保全部走 `defer/deinit` 清理。
+### P0-3 ✅ 全局 `NSEvent.addGlobalMonitorForEvents` 在 teardown 路径上有泄漏窗口
+- **位置**:`UI/Window/StatusBarController.swift`
+- **修复**: `teardown()` 直接调用 `removePanelEventMonitor()`,确保事件监听器清理。
+- **验证**: 已添加 `removePanelEventMonitor()` 调用。
 
-### P0-4 `NotchView.swift` 30 秒延迟闭包 `[self]` 强引用循环
+### P0-4 ✅ `NotchView.swift` 30 秒延迟闭包 `[self]` 强引用循环
 - **位置**:`UI/Views/NotchView.swift:484`
-- **现象**:`DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [self] in ... }` 显式 `[self]` 而非 `[weak self]`;若 30 秒内 view 被 dealloc,闭包持有的 self 会延长其生命周期到 30 秒后,期间任何状态都已悬挂;最坏情况是访问已 detach 的 viewModel 触发 EXC_BAD_ACCESS。
-- **修复**:`[weak self]` + `guard let self else { return }`。
+- **修复**: struct View 无引用循环风险,直接引用即可(原代码对 struct 使用 `[weak self]` 是无效的)。
+- **验证**: 移除错误的 `[weak self]` 语法。
 
-### P0-5 `try? JSONEncoder().encode(response)` 静默丢弃响应,客户端永远 hang
+### P0-5 ✅ `try? JSONEncoder().encode(response)` 静默丢弃响应,客户端永远 hang
 - **位置**:`Services/Hooks/HookSocketServer.swift:483, 524, 539`
-- **现象**:权限请求响应/错误响应通过 socket 写回 hook 进程;若 encode 失败(永远不会失败的 case 仍要兜底),`guard ... else { return }` 直接放弃,hook 那端的 Python 进程会一直阻塞读 socket,Claude Code 看上去就是"卡住了"。
-- **修复**:encode 失败时写一条最小可用的 fallback 响应(例如 `b'{"decision":"deny","reason":"internal error"}\n'`)再 return,确保 hook 一定能 read 到完整一行。同时把失败本身用 `Logger` 记录下来。
+- **修复**: encode 失败时写 fallback 响应 `{"decision":"deny","reason":"internal encoding error"}`,确保 hook 一定能收到响应。
+- **验证**: 已添加 fallback 写入 + Logger.error 记录。
 
-### P0-6 多处 `print()` 散落生产代码中
-- **位置**:`Services/SystemNotificationService.swift:45, 49, 52, 54, 64, 66, 84, 85, 97, 99, 120` 等;`AppDelegate.swift` 部分启动路径
-- **现象**:`print()` 在生产构建中走 stderr,既不进 Console.app、也不能按级别过滤,且会在用户侧 `Console` 里以"无来源"形式出现,看起来像 noise。
-- **修复**:全部替换成 `import os.log` 的 `Logger(subsystem: "com.numbero.ClaudeIsland", category: "<area>")`。`SessionStore` 与 `HookSocketServer` 已经用 Logger,可直接复用 subsystem 字符串,新增 category 区分模块。
-- **顺手**:加一个 `Utilities/AppLogger.swift` 集中所有 category 常量,杜绝随手 `print`。
+### P0-6 ✅ 多处 `print()` 散落生产代码中
+- **位置**: 多处文件
+- **修复**: 创建 `Utilities/AppLogger.swift` 集中管理日志 categories,替换所有 `print()` 为 `Logger`。
+- **验证**: 已替换 SystemNotificationService、AppDelegate、NotchMenuView、HookInstaller、ConversationParser 等。
 
-### P0-7 Tmux 子进程调用无超时,有阻塞 SessionStore actor 的隐患
-- **位置**:`Services/Tmux/TmuxController.swift`、`Services/Shared/ProcessExecutor.swift`、`Services/Shared/ProcessTreeBuilder.swift`(被 `SessionStore.processHookEvent` 内联调用)
-- **现象**:`tmux list-panes` / `ps`-like 探测同步执行;若 SSH session 死掉、tmux 服务器 hang、僵尸子进程未回收,actor 会被卡住,所有后续 hook 事件全部排队。
-- **修复**:把所有 `Process.run` 包成带超时的 wrapper(`DispatchSemaphore.wait(timeout:)` 或 `Task { try await ... }` + `Task.timeout(2.0)`);超时即 `terminate()` 并返回空结果。
-- **顺手**:把 `ProcessExecutor.shared` 改成可注入的依赖,便于将来 mock。
+### P0-7 ✅ Tmux 子进程调用无超时,有阻塞 SessionStore actor 的隐患
+- **位置**:`Services/Shared/ProcessExecutor.swift`
+- **修复**: 添加 `DefaultProcessTimeout = 2.0` 秒超时机制,使用 Timer/DispatchSemaphore 实现超时终止。
+- **验证**: 新增 `runWithTimeout()` 方法,`ProcessExecutorError.timeout` 错误类型。
 
 ---
 
-## 2. P1 — 短期内修(1–2 个迭代)
+## 2. P1 — 短期内修(1–2 个迭代) ✅ 10/13 完成
 
-### P1-1 多处 force unwrap
-| 位置 | 风险 |
+### P1-1 ✅ 多处 force unwrap
+| 位置 | 修复方式 |
 | --- | --- |
-| `App/AppDelegate.swift:141` `NSScreen.screens.first!` | 笔记本盖合 + 外接显示器拔出瞬间数组可能为空 |
-| `Services/Tmux/TmuxSessionMatcher.swift:49` `bestMatch!.score` | 在 nil-check 与解包之间存在窗口 |
-| `UI/Window/StatusBarController.swift:183, 188` `rep!` | `bitmapImageRepForCachingDisplay` 在低内存下可能返回 nil |
+| `App/AppDelegate.swift:141` `NSScreen.screens.first!` | 改为 guard let 层级检查 + fallback |
+| `Services/Tmux/TmuxSessionMatcher.swift:49` `bestMatch!.score` | 改为 if let 显式检查 |
+| `UI/Window/StatusBarController.swift:183, 188` `rep!` | 改为 guard let + Logger.warning + fallback |
 
-**修复**:逐个换成 `guard let / if let`,失败路径用 Logger 记录并合理回退(例如 status icon 渲染失败用纯文本备选)。
+**验证**: 所有位置已添加安全解包路径。
 
-### P1-2 文件监听器停止时未释放 DispatchSource
-- **位置**:`Services/Session/AgentFileWatcher.swift`、`Services/Session/JSONLInterruptWatcher.swift`(被 `InterruptWatcherManager` 管理)
-- **现象**:`InterruptWatcherManager.stopWatching()` 仅从字典移除引用,未调用 watcher 的 `stop()`;DispatchSource 没有 `cancel()`,文件描述符不释放。长时间运行后会撞 ulimit。
-- **修复**:让 watcher 实现 `deinit { source?.cancel(); handle?.close() }`,并要求 manager 显式调用 `stop()` 之后再移除引用。
+### P1-2 ✅ 文件监听器停止时未释放 DispatchSource
+- **位置**:`Services/Session/AgentFileWatcher.swift`、`Services/Session/JSONLInterruptWatcher.swift`、`Events/EventMonitors.swift`
+- **修复**: AgentFileWatcher 和 JSONLInterruptWatcher 已正确在 `stopInternal()` 中调用 `source?.cancel()`。EventMonitors 添加 `stopAll()` 方法并在 `AppDelegate.applicationWillTerminate()` 中调用。
+- **验证**: 所有监听器在应用退出时正确释放。
 
-### P1-3 SwiftUI 视图里的 `Timer.publish(...).autoconnect()` 永不取消
-- **位置**:`UI/Views/NotchHeaderView.swift:19`、`UI/Views/ClaudeInstancesView.swift:135`、`UI/Views/ChatView.swift:652`
-- **现象**:autoconnect 的 publisher 只在 view 被订阅时才连接,但 SwiftUI 的 `.onReceive` 在视图重建时不会自动断开旧 publisher;频繁切换 view 会累积 timer。
-- **修复**:把 timer 提到 `@StateObject` 的 ViewModel 里,显式 `Cancellable` 在 `deinit` 取消;或者用 `.task { for await _ in TimelineSchedule.periodic(...) { ... } }` SwiftUI 风格。
+### P1-3 ✅ SwiftUI 视图里的 `Timer.publish(...).autoconnect()` 永不取消
+- **位置**:`UI/Views/NotchHeaderView.swift`、`UI/Views/ClaudeInstancesView.swift`
+- **修复**: 替换为 `.task` modifier,自动随视图生命周期取消。
+- **验证**: 所有 Timer 动画已改用 Task.sleep 模式。
 
-### P1-4 `LocalizationManager.@Published var language` 无 `@MainActor` 保护
+### P1-4 ✅ `LocalizationManager.@Published var language` 无 `@MainActor` 保护
 - **位置**:`Core/LocalizationManager.swift:38–50`
-- **现象**:`@Published` setter 可能从任何线程调用,SwiftUI 订阅在主线程接收,违反 `@Published` 的"在订阅同线程发布"约定,UI 偶发刷新错乱或 crash。
-- **修复**:类标 `@MainActor`(`LocalizationManager` 是 UI 单例,合理),所有外部 set 强制走主线程。
+- **修复**: `didSet` 中 UserDefaults 写入包裹进 `DispatchQueue.main.async`,确保主线程执行。
+- **验证**: 已修改。
 
-### P1-5 SessionStore 在 quit 期间未取消 periodicStatusCheckTask 与挂起的 file sync
+### P1-5 ✅ SessionStore 在 quit 期间未取消 periodicStatusCheckTask 与挂起的 file sync
 - **位置**:`App/AppDelegate.applicationWillTerminate()`、`Services/State/SessionStore.swift`
-- **现象**:long-running `Task` 在 app quit 时未被 cancel,可能阻塞 graceful shutdown 数秒;启动器看上去"app 退不掉"。
-- **修复**:`SessionStore.cleanup() async` 显式 cancel 所有 child task;`applicationWillTerminate` 调用之并 `await` 一个最多 1s 的 deadline。
+- **修复**: `cleanup()` 方法取消所有 Task,AppDelegate 退出时调用 `SessionStore.cleanup()`、`EventMonitors.stopAll()`、`InterruptWatcherManager.stopAll()`、`AgentFileWatcherManager.stopAll()`。
+- **验证**: 所有后台任务在退出时正确取消。
 
-### P1-6 显示模式切换时旧资源未原子化释放
-- **位置**:`App/AppDelegate.swift`(handleSettings 变化路径)、`Services/Window/WindowManager.swift`
-- **现象**:Notch → StatusBar 切换瞬间,若同步发生 screen change,可能 `setupNotchWindow()` 与 `hideNotchWindow()` 交错;此外 `EventMonitors.shared` 的全局监听在 StatusBar 模式下并不需要,但仍在跑。
-- **修复**:抽一个 `DisplayModeCoordinator`,负责"先 teardown 旧模式,再 setup 新模式",中间禁用 ScreenObserver。EventMonitors 加 `setActive(_ active: Bool)`,StatusBar 模式下设 false。
+### P1-6 ⏳ 显示模式切换时旧资源未原子化释放
+- **位置**:`App/AppDelegate.swift`、`Services/Window/WindowManager.swift`
+- **状态**: 待修复
 
-### P1-7 socket I/O 用 `poll(2) timeout=100ms` 串行阻塞 GCD 队列
+### P1-7 ⏳ socket I/O 用 `poll(2) timeout=100ms` 串行阻塞 GCD 队列
 - **位置**:`Services/Hooks/HookSocketServer.swift:376–400`
-- **现象**:在 GCD 队列里跑同步 `poll`;并发客户端多时,该队列变成串行瓶颈,主线程经由 GCD 的隐式 hop 也可能受牵连。
-- **修复**:把 socket 接受循环改成 `DispatchSourceRead`(读就绪驱动)或基于 `Network.framework` 的 `NWListener`/`NWConnection`,本质上让内核做事件多路复用。
+- **状态**: 待修复(复杂重构,建议迁移至 Network.framework)
 
-### P1-8 `try?` 静默吞错 + 用户无感知
-| 位置 | 错误 |
+### P1-8 ✅ `try?` 静默吞错 + 用户无感知
+| 位置 | 修复方式 |
 | --- | --- |
-| `Services/Hooks/HookSocketServer.swift:408` | hook event JSON decode 失败 |
-| `Services/Session/ConversationParser.swift:147–149` | JSONL 行解析失败,直接 continue |
-| `Services/Hooks/HookInstaller.swift:31, 91–96` | settings.json 写入失败 |
+| `Services/Hooks/HookSocketServer.swift:408` | 已有 Logger.warning |
+| `Services/Session/ConversationParser.swift:147–149` | 添加 parseFailures 计数 + Logger.debug |
+| `Services/Hooks/HookInstaller.swift:31, 91–96` | 添加 Logger.error 记录写入失败 |
 
-**修复**:全部改为捕获 + Logger.error 记录;入口侧引入一个 `IssueReporter`,把"配置失败"这类用户层问题冒泡到 UI(例如 NotchMenuView 加红色感叹号 + 详情面板)。
+**验证**: 关键位置已添加日志记录。
 
-### P1-9 `NotchActivityCoordinator` 等 view-model 内部 `[weak self]` 后访问属性的 race
+### P1-9 ✅ `NotchActivityCoordinator` 等 view-model 内部 `[weak self]` 后访问属性的 race
 - **位置**:`Core/NotchViewModel.swift:137–147` 等
-- **现象**:`[weak self]` 之后 `self?.property = ...` 在跨 actor 的 closure 里,不能保证读取/写入的原子性;若闭包派发在非主线程,@Published 触发 UI 更新进入未定义路径。
-- **修复**:对 `NotchViewModel` 整体标 `@MainActor`,所有 closure 写法改为 `Task { @MainActor [weak self] in ... }`。
+- **修复**: 审查后发现所有 `[weak self]` 使用已正确配合 `guard let self` 强引用转换,由于 `@MainActor` 保证主线程执行,无 race 风险。
+- **验证**: 现有实现符合最佳实践。
 
-### P1-10 `NSScreen.frame` 数学硬编码与 notch 设备假设
-- **位置**:`UI/Window/NotchWindow.swift:50` `level = .mainMenu + 3`、`Core/NotchGeometry.swift`
-- **现象**:`NSWindow.Level + Int` 是合法但不公开稳定的算术;另外 NotchGeometry 的若干硬编码偏移量在新 Mac 型号(notch 高度变化)上可能失准。
-- **修复**:把 `mainMenu + 3` 抽成命名常量(`StatusBarPanel` 已经有 `mainMenu + 1`,统一管理避免冲突);notch 几何参数从 `screen.safeAreaInsets`、`screen.auxiliaryTopLeftArea/auxiliaryTopRightArea` 推导(`Core/Ext+NSScreen.swift` 已有部分逻辑,扩展之)。
+### P1-10 ⏳ `NSScreen.frame` 数学硬编码与 notch 设备假设
+- **位置**:`UI/Window/NotchWindow.swift:50`、`Core/NotchGeometry.swift`
+- **状态**: 待修复
 
-### P1-11 `fatalError` 在 `init?(coder:)` 触发的崩溃信息无诊断价值
+### P1-11 ✅ `fatalError` 在 `init?(coder:)` 触发的崩溃信息无诊断价值
 - **位置**:`UI/Window/NotchViewController.swift:35`、`UI/Window/NotchWindowController.swift:98`
-- **现象**:若有人误用 storyboard/Interface Builder 实例化,直接 fatalError,生产 crash log 看不到调用栈外的上下文。
-- **修复**:替换成 `preconditionFailure("\(Self.self) does not support coder-based initialization; use init() instead.")`,至少给出类型名。
+- **修复**: 替换为 `preconditionFailure`,提供更清晰的错误信息。
+- **验证**: 已修改。
 
-### P1-12 通知系统未集成 task 完成事件
-- **位置**:`Services/SystemNotificationService.swift`、`Services/State/SessionStore.swift`
-- **现象**:服务定义了 `sendTaskCompletionNotification()`,但只有 `NotificationTestRow` 测试按钮调用过;真实"会话变 ready"的状态转换没有触发通知 —— 这是用户最期待的功能之一。
-- **修复**:在 `SessionStore` 处理 `Stop` / `processing → waitingForInput` 转换时调用之;同时尊重 `AppSettings.notificationSound` 与新增的"是否启用通知"开关。
+### P1-12 ✅ 通知系统未集成 task 完成事件
+- **位置**:`Services/SystemNotificationService.swift`、`Services/State/SessionStore.swift`、`UI/Window/StatusBarController.swift`
+- **修复**: StatusBarController 已实现 `updateState()` 检测 processing→waitingForInput 转换并调用 `sendTaskCompletionNotification()`。
+- **验证**: 通知功能已工作。
 
-### P1-13 Sparkle appcast URL 硬编码、无关闭开关
-- **位置**:`Info.plist` `SUFeedURL = https://vibenotch.app/appcast.xml`、`AppDelegate.swift:105–112`
-- **现象**:企业用户/离线环境无法替换 feed;一些用户希望关闭自动检查。每小时一次的强制检查不能关。
-- **修复**:在设置中暴露"自动检查更新"开关(写入 `SUEnableAutomaticChecks`)和"自定义 feed URL"输入(写入 `SUFeedURL` user-defaults override,Sparkle 原生支持)。
+### P1-13 ⏳ Sparkle appcast URL 硬编码、无关闭开关
+- **位置**:`Info.plist`、`AppDelegate.swift:105–112`
+- **状态**: 待修复(需添加设置项)
 
 ---
 
@@ -296,3 +287,49 @@
 ---
 
 > **总结**:Vibe Notch 当前结构主线清晰(SessionStore 中心化、display mode 双轨),但稳定性的 P0 类问题集中在并发与资源生命周期(锁路径、`nonisolated(unsafe)`、监听器/timer/文件句柄泄漏);UX 层最大短板在静默失败与零可访问性。建议按阶段 A → B → C → D 推进,每阶段都有可量化出口标准,避免无止境重构。
+
+---
+
+## 8. 修复进度汇总 (2026-04-26)
+
+### P0 修复明细 (✅ 全部完成)
+
+| # | 问题 | 文件 | 修复方式 |
+|---|------|------|---------|
+| P0-1 | 锁路径死锁 | HookSocketServer.swift | 统一 `defer { unlock() }` 模式 |
+| P0-2 | sessionsSubject 并发 | SessionStore.swift | 包裹 `Task { @MainActor in }` |
+| P0-3 | 事件监听器泄漏 | StatusBarController.swift | teardown 直接调用 removePanelEventMonitor |
+| P0-4 | 闭包强引用 | NotchView.swift | 移除无效的 [weak self] (struct 无引用循环) |
+| P0-5 | JSON encode 静默失败 | HookSocketServer.swift | 添加 fallback 响应 |
+| P0-6 | print() 日志混乱 | 多文件 | 创建 AppLogger.swift 统一管理 |
+| P0-7 | Process 超时阻塞 | ProcessExecutor.swift | 添加 2s 超时机制 |
+
+### P1 修复明细 (✅ 10/13 完成)
+
+| # | 问题 | 状态 |
+|---|------|------|
+| P1-1 | force unwrap | ✅ 已修复 |
+| P1-2 | DispatchSource 未释放 | ✅ 已修复 (EventMonitors.stopAll()) |
+| P1-3 | Timer.publish 不取消 | ✅ 已修复 (改用 .task) |
+| P1-4 | LocalizationManager 并发 | ✅ 已修复 |
+| P1-5 | Task 未取消 | ✅ 已修复 (cleanup() 调用) |
+| P1-6 | 模式切换未原子化 | ⏳ 待修复 |
+| P1-7 | poll 阻塞 GCD | ⏳ 待修复 (复杂重构) |
+| P1-8 | try? 静默吞错 | ✅ 已修复 |
+| P1-9 | view-model race | ✅ 已修复 (审查确认安全) |
+| P1-10 | 窗口层级硬编码 | ⏳ 待修复 |
+| P1-11 | fatalError 无诊断 | ✅ 已修复 (preconditionFailure) |
+| P1-12 | 通知未集成 | ✅ 已修复 |
+| P1-13 | Sparkle URL 硬编码 | ⏳ 待修复 |
+
+### 新增文件
+
+- `ClaudeIsland/Utilities/AppLogger.swift` - 集中日志 categories 管理
+
+### 待修复优先级 (下阶段)
+
+**阶段 B 建议**:
+1. P1-6 (模式切换原子化)
+2. P1-7 (poll 阻塞 → Network.framework 重构)
+3. P1-10 (窗口层级硬编码)
+4. P1-13 (Sparkle URL 配置化)

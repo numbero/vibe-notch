@@ -95,6 +95,6 @@ class NotchWindowController: NSWindowController {
     }
 
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+        preconditionFailure("NotchWindowController does not support coder-based initialization; use init(viewModel:) instead.")
     }
 }

@@ -132,7 +132,11 @@ struct InstanceRow: View {
 
     private let claudeOrange = Color(red: 0.85, green: 0.47, blue: 0.34)
     private let spinnerSymbols = ["·", "✢", "✳", "∗", "✻", "✽"]
-    private let spinnerTimer = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
+
+    /// Whether spinner animation should run
+    private var shouldAnimateSpinner: Bool {
+        session.phase == .processing || session.phase == .compacting || session.phase.isWaitingForApproval
+    }
 
     /// Whether we're showing the approval UI
     private var isWaitingForApproval: Bool {
@@ -323,6 +327,14 @@ struct InstanceRow: View {
         .task {
             isYabaiAvailable = await WindowFinder.shared.isYabaiAvailable()
         }
+        .task(id: shouldAnimateSpinner) {
+            // Spinner animation - automatically cancelled when view disappears or shouldAnimateSpinner changes
+            guard shouldAnimateSpinner else { return }
+            while !Task.isCancelled {
+                spinnerPhase = (spinnerPhase + 1) % spinnerSymbols.count
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
     }
 
     @ViewBuilder
@@ -332,16 +344,10 @@ struct InstanceRow: View {
             Text(spinnerSymbols[spinnerPhase % spinnerSymbols.count])
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(claudeOrange)
-                .onReceive(spinnerTimer) { _ in
-                    spinnerPhase = (spinnerPhase + 1) % spinnerSymbols.count
-                }
         case .waitingForApproval:
             Text(spinnerSymbols[spinnerPhase % spinnerSymbols.count])
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(TerminalColors.amber)
-                .onReceive(spinnerTimer) { _ in
-                    spinnerPhase = (spinnerPhase + 1) % spinnerSymbols.count
-                }
         case .waitingForInput:
             Circle()
                 .fill(TerminalColors.green)

@@ -7,6 +7,7 @@
 
 import AppKit
 import Combine
+import os.log
 import SwiftUI
 
 class StatusBarController {
@@ -68,6 +69,9 @@ class StatusBarController {
     }
 
     func teardown() {
+        // Ensure event monitor is cleaned up even if panel wasn't shown
+        removePanelEventMonitor()
+
         hidePanel()
         animationTimer?.invalidate()
         animationTimer = nil
@@ -179,13 +183,19 @@ class StatusBarController {
         hostingView.frame = NSRect(x: 0, y: 0, width: 32, height: 26)
 
         // Use NSView's bitmapImageRepForCachingDisplay
-        let rep = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds)
-        hostingView.cacheDisplay(in: hostingView.bounds, to: rep!)
+        guard let rep = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) else {
+            // Fallback: use text-based status indicator
+            button.image = nil
+            button.title = status.icon.isEmpty ? "●" : ""
+            AppLogger.ui.warning("Failed to create bitmap representation for status icon")
+            return
+        }
+        hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
 
         // Create image from bitmap rep
         let image = NSImage()
         image.size = NSSize(width: 32, height: 26)
-        image.addRepresentation(rep!)
+        image.addRepresentation(rep)
 
         button.image = image
         button.imageScaling = .scaleProportionallyDown

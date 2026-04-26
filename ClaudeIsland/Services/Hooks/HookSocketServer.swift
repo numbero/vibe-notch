@@ -10,7 +10,7 @@ import Foundation
 import os.log
 
 /// Logger for hook socket server
-private let logger = Logger(subsystem: "com.claudeisland", category: "Hooks")
+private let logger = AppLogger.hooks
 
 /// Event received from Claude Code hooks
 struct HookEvent: Codable, Sendable {
@@ -205,11 +205,11 @@ class HookSocketServer {
         unlink(Self.socketPath)
 
         permissionsLock.lock()
+        defer { permissionsLock.unlock() }
         for (_, pending) in pendingPermissions {
             close(pending.clientSocket)
         }
         pendingPermissions.removeAll()
-        permissionsLock.unlock()
     }
 
     /// Respond to a pending permission request by toolUseId
@@ -259,11 +259,10 @@ class HookSocketServer {
 
     private func cleanupSpecificPermission(toolUseId: String) {
         permissionsLock.lock()
+        defer { permissionsLock.unlock() }
         guard let pending = pendingPermissions.removeValue(forKey: toolUseId) else {
-            permissionsLock.unlock()
             return
         }
-        permissionsLock.unlock()
 
         logger.debug("Tool completed externally, closing socket for \(pending.sessionId.prefix(8), privacy: .public) tool:\(toolUseId.prefix(12), privacy: .public)")
         close(pending.clientSocket)
@@ -271,13 +270,13 @@ class HookSocketServer {
 
     private func cleanupPendingPermissions(sessionId: String) {
         permissionsLock.lock()
+        defer { permissionsLock.unlock() }
         let matching = pendingPermissions.filter { $0.value.sessionId == sessionId }
         for (toolUseId, pending) in matching {
             logger.debug("Cleaning up stale permission for \(sessionId.prefix(8), privacy: .public) tool:\(toolUseId.prefix(12), privacy: .public)")
             close(pending.clientSocket)
             pendingPermissions.removeValue(forKey: toolUseId)
         }
-        permissionsLock.unlock()
     }
 
     // MARK: - Tool Use ID Cache
@@ -458,8 +457,8 @@ class HookSocketServer {
                 receivedAt: Date()
             )
             permissionsLock.lock()
+            defer { permissionsLock.unlock() }
             pendingPermissions[toolUseId] = pending
-            permissionsLock.unlock()
 
             eventHandler?(updatedEvent)
             return
@@ -472,15 +471,24 @@ class HookSocketServer {
 
     private func sendPermissionResponse(toolUseId: String, decision: String, reason: String?) {
         permissionsLock.lock()
+        defer { permissionsLock.unlock() }
         guard let pending = pendingPermissions.removeValue(forKey: toolUseId) else {
-            permissionsLock.unlock()
             logger.debug("No pending permission for toolUseId: \(toolUseId.prefix(12), privacy: .public)")
             return
         }
-        permissionsLock.unlock()
 
         let response = HookResponse(decision: decision, reason: reason)
-        guard let data = try? JSONEncoder().encode(response) else {
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(response)
+        } catch {
+            logger.error("Failed to encode response: \(error.localizedDescription, privacy: .public)")
+            // Write fallback response to ensure hook doesn't hang
+            let fallbackData = "{\"decision\":\"deny\",\"reason\":\"internal encoding error\"}\n".data(using: .utf8)!
+            fallbackData.withUnsafeBytes { bytes in
+                guard let baseAddress = bytes.baseAddress else { return }
+                _ = write(pending.clientSocket, baseAddress, fallbackData.count)
+            }
             close(pending.clientSocket)
             return
         }
@@ -506,22 +514,31 @@ class HookSocketServer {
 
     private func sendPermissionResponseBySession(sessionId: String, decision: String, reason: String?) {
         permissionsLock.lock()
+        defer { permissionsLock.unlock() }
         let matchingPending = pendingPermissions.values
             .filter { $0.sessionId == sessionId }
             .sorted { $0.receivedAt > $1.receivedAt }
             .first
 
         guard let pending = matchingPending else {
-            permissionsLock.unlock()
             logger.debug("No pending permission for session: \(sessionId.prefix(8), privacy: .public)")
             return
         }
 
         pendingPermissions.removeValue(forKey: pending.toolUseId)
-        permissionsLock.unlock()
 
         let response = HookResponse(decision: decision, reason: reason)
-        guard let data = try? JSONEncoder().encode(response) else {
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(response)
+        } catch {
+            logger.error("Failed to encode response: \(error.localizedDescription, privacy: .public)")
+            // Write fallback response to ensure hook doesn't hang
+            let fallbackData = "{\"decision\":\"deny\",\"reason\":\"internal encoding error\"}\n".data(using: .utf8)!
+            fallbackData.withUnsafeBytes { bytes in
+                guard let baseAddress = bytes.baseAddress else { return }
+                _ = write(pending.clientSocket, baseAddress, fallbackData.count)
+            }
             close(pending.clientSocket)
             permissionFailureHandler?(sessionId, pending.toolUseId)
             return

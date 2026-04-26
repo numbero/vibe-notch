@@ -17,7 +17,7 @@ actor SessionStore {
     static let shared = SessionStore()
 
     /// Logger for session store (nonisolated static for cross-context access)
-    nonisolated static let logger = Logger(subsystem: "com.claudeisland", category: "Session")
+    nonisolated static let logger = AppLogger.sessions
 
     // MARK: - State
 
@@ -1068,6 +1068,26 @@ actor SessionStore {
         Self.logger.info("Stopped periodic status check")
     }
 
+    /// Cleanup all tasks on app termination
+    func cleanup() async {
+        Self.logger.info("SessionStore cleanup - cancelling all tasks")
+
+        // Stop periodic status check
+        stopPeriodicStatusCheck()
+
+        // Cancel all pending syncs
+        for (sessionId, task) in pendingSyncs {
+            task.cancel()
+            Self.logger.debug("Cancelled pending sync for \(sessionId.prefix(8), privacy: .public)")
+        }
+        pendingSyncs.removeAll()
+
+        // Brief wait for tasks to finish cancelling
+        try? await Task.sleep(nanoseconds: 100_000_000) // 100ms
+
+        Self.logger.info("SessionStore cleanup complete")
+    }
+
     /// Recheck status of all active sessions
     private func recheckAllSessions() {
         var removedSession = false
@@ -1117,7 +1137,10 @@ actor SessionStore {
 
     private func publishState() {
         let sortedSessions = Array(sessions.values).sorted { $0.projectName < $1.projectName }
-        sessionsSubject.send(sortedSessions)
+        // Ensure Combine subject updates happen on main thread
+        Task { @MainActor in
+            sessionsSubject.send(sortedSessions)
+        }
     }
 
     // MARK: - Queries

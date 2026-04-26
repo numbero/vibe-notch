@@ -1,6 +1,7 @@
 import AppKit
 import IOKit
 import Mixpanel
+import os.log
 import Sparkle
 import SwiftUI
 import UserNotifications
@@ -35,7 +36,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         do {
             try updater.start()
         } catch {
-            print("Failed to start Sparkle updater: \(error)")
+            AppLogger.updates.error("Failed to start Sparkle updater: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -138,7 +139,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
     private func createPlaceholderViewModel() -> NotchViewModel {
         // Create a minimal view model for status bar mode without notch geometry
-        let screen = NSScreen.main ?? NSScreen.screens.first!
+        // Safely get a screen with fallback
+        let screen: NSScreen
+        if let mainScreen = NSScreen.main {
+            screen = mainScreen
+        } else if let firstScreen = NSScreen.screens.first {
+            screen = firstScreen
+        } else {
+            // Extreme fallback: create a dummy screen frame (should never happen in practice)
+            AppLogger.ui.warning("No screens available, using fallback geometry")
+            return NotchViewModel(
+                deviceNotchRect: CGRect(x: 0, y: 0, width: 200, height: 32),
+                screenRect: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                windowHeight: 750,
+                hasPhysicalNotch: false
+            )
+        }
         let screenFrame = screen.frame
         let notchSize = screen.notchSize
 
@@ -196,8 +212,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         screenObserver = nil
         statusBarController?.teardown()
 
+        // Stop all event monitors
+        EventMonitors.shared.stopAll()
+
+        // Stop all file watchers
+        Task { @MainActor in
+            InterruptWatcherManager.shared.stopAll()
+            AgentFileWatcherManager.shared.stopAll()
+        }
+
+        // Cleanup SessionStore tasks with timeout
+        Task {
+            // Wait up to 1 second for cleanup
+            _ = await withTimeout(seconds: 1.0) {
+                await SessionStore.shared.cleanup()
+            }
+        }
+
         if let observer = displayModeObserver {
             NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    /// Execute an async task with a timeout
+    private func withTimeout<T>(seconds: TimeInterval, operation: @escaping () async -> T) async -> T? {
+        return await withCheckedContinuation { continuation in
+            let task = Task {
+                let result = await operation()
+                continuation.resume(returning: result)
+            }
+
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if !task.isCancelled {
+                    task.cancel()
+                    continuation.resume(returning: nil)
+                }
+            }
         }
     }
 
@@ -222,7 +273,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         // Register categories
         UNUserNotificationCenter.current().setNotificationCategories([taskCompleteCategory])
-        print("✅ Notification categories registered")
+        AppLogger.notifications.info("Notification categories registered")
     }
 
     /// Allow notifications to be shown when app is in foreground

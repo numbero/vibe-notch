@@ -46,8 +46,14 @@ actor TmuxSessionMatcher {
             let sessionId = sessionUrl.deletingPathExtension().lastPathComponent
             let score = countMatchingSnippets(snippets: snippets, inFile: sessionUrl)
 
-            if score > 0 && (bestMatch == nil || score > bestMatch!.score) {
-                bestMatch = (sessionId, score)
+            if score > 0 {
+                if let current = bestMatch {
+                    if score > current.score {
+                        bestMatch = (sessionId, score)
+                    }
+                } else {
+                    bestMatch = (sessionId, score)
+                }
             }
         }
 

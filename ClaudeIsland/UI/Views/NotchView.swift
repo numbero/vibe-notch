@@ -481,7 +481,8 @@ struct NotchView: View {
             }
 
             // Schedule hiding the checkmark after 30 seconds
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [self] in
+            // Note: For struct View, we capture state directly - no reference cycle possible
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
                 // Trigger a UI update to re-evaluate hasWaitingForInput
                 handleProcessingChange()
             }

@@ -130,4 +130,9 @@ struct LString {
     static let claudeReadyForInput = "claudeReadyForInput"
     static let permissionRequired = "permissionRequired"
     static let needsYourApproval = "needsYourApproval"
+
+    // MARK: - Notification Test
+
+    static let notificationTest = "notificationTest"
+    static let testNotificationSent = "testNotificationSent"
 }

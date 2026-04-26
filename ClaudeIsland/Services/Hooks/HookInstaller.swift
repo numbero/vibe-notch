@@ -270,10 +270,34 @@ struct HookInstaller {
         let pythonScript = hooksDir.appendingPathComponent("claude-island-state.py")
         let settings = ClaudePaths.settingsFile
 
-        try? FileManager.default.removeItem(at: pythonScript)
+        do {
+            try FileManager.default.removeItem(at: pythonScript)
+            logger.info("Hook script removed")
+        } catch CocoaError.fileNoSuchFile {
+            // Already absent — uninstall is idempotent.
+        } catch {
+            logger.error("Failed to remove hook script: \(error.localizedDescription, privacy: .public)")
+        }
 
-        guard let data = try? Data(contentsOf: settings),
-              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let data: Data
+        do {
+            data = try Data(contentsOf: settings)
+        } catch CocoaError.fileNoSuchFile {
+            return
+        } catch {
+            logger.error("Failed to read settings during uninstall: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            logger.error("Failed to parse settings during uninstall: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+
+        guard var json = parsed as? [String: Any],
               var hooks = json["hooks"] as? [String: Any] else {
             return
         }
@@ -296,11 +320,15 @@ struct HookInstaller {
             json["hooks"] = hooks
         }
 
-        if let data = try? JSONSerialization.data(
-            withJSONObject: json,
-            options: [.prettyPrinted, .sortedKeys]
-        ) {
-            try? data.write(to: settings)
+        do {
+            let serialized = try JSONSerialization.data(
+                withJSONObject: json,
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try serialized.write(to: settings)
+            logger.info("Hooks uninstalled from settings")
+        } catch {
+            logger.error("Failed to write settings during uninstall: \(error.localizedDescription, privacy: .public)")
         }
     }
 

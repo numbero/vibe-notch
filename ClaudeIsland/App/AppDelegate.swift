@@ -103,13 +103,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             self?.handleScreenChange()
         }
 
-        if updater.canCheckForUpdates {
-            updater.checkForUpdates()
-        }
+        // Honour the user's opt-out for auto updates. Manual "Check for
+        // Updates" through the menu still works regardless of this flag.
+        if AppSettings.autoUpdateEnabled {
+            if updater.canCheckForUpdates {
+                updater.checkForUpdates()
+            }
 
-        updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
-            guard let updater = self?.updater, updater.canCheckForUpdates else { return }
-            updater.checkForUpdates()
+            updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+                guard AppSettings.autoUpdateEnabled,
+                      let updater = self?.updater,
+                      updater.canCheckForUpdates else { return }
+                updater.checkForUpdates()
+            }
+        } else {
+            AppLogger.updates.info("Auto-update disabled by user setting")
         }
     }
 
@@ -174,28 +182,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     private var lastDisplayMode: DisplayMode = AppSettings.displayMode
+    private var isTransitioningDisplayMode = false
 
     private func handleDisplayModeChange() {
+        // UserDefaults.didChangeNotification fires for every key change. Only
+        // act when the display mode itself actually flipped, and never while a
+        // previous transition is still mid-flight (prevents partial UI state
+        // when defaults churn during teardown/setup).
         let newMode = AppSettings.displayMode
-        guard newMode != lastDisplayMode else { return }
+        guard newMode != lastDisplayMode, !isTransitioningDisplayMode else { return }
+        isTransitioningDisplayMode = true
         lastDisplayMode = newMode
+        defer { isTransitioningDisplayMode = false }
 
-        // Switch UI mode
+        // Strategy: bring up the new surface BEFORE tearing down the old one,
+        // so there's always at least one UI surface visible during the swap.
         switch newMode {
         case .notch:
-            statusBarController?.teardown()
+            // 1. Show notch window first.
             windowManager?.showNotchWindow()
+            // 2. Then teardown status bar.
+            statusBarController?.teardown()
+            statusBarController = nil
 
         case .statusBar:
-            windowManager?.hideNotchWindow()
+            // 1. Build & install the new status bar controller first.
+            let newController: StatusBarController
             if let vm = notchViewModel {
-                statusBarController = StatusBarController(viewModel: vm)
+                newController = StatusBarController(viewModel: vm)
             } else if let controller = windowManager?.windowController {
-                statusBarController = StatusBarController(viewModel: controller.viewModel)
+                newController = StatusBarController(viewModel: controller.viewModel)
             } else {
-                statusBarController = StatusBarController(viewModel: createPlaceholderViewModel())
+                newController = StatusBarController(viewModel: createPlaceholderViewModel())
             }
-            statusBarController?.setup()
+            newController.setup()
+            statusBarController = newController
+            // 2. Then hide the notch window.
+            windowManager?.hideNotchWindow()
         }
     }
 

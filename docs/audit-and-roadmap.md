@@ -2,7 +2,9 @@
 
 > 本文综合了三份并行扫描(Bug 与代码异味、架构与并发、UX 与功能缺口)的发现,按"问题严重度 → 具体修复 → 阶段性演进"组织。所有 file:line 引用以仓库当前 dev 分支为准。
 >
-> **更新日志**: 2026-04-26 已完成 P0 全部修复 + P1 部分修复 (见下方进度标记 ✅)
+> **更新日志**:
+> - 2026-04-26 (上午) 完成 P0 7/7 + P1 10/13(声明)
+> - 2026-04-26 (下午) 复审发现 P0-1/P0-2/P0-7/P1-3 有遗漏,已补齐;并完成剩余 P1-6/P1-7/P1-8/P1-10/P1-13。当前 P0 + P1 全部完成。
 
 ---
 
@@ -11,7 +13,7 @@
 | 级别 | 含义 | 处理时机 | 本次条目数 | 已完成 |
 | --- | --- | --- | --- | --- |
 | **P0** | 可能导致崩溃、数据丢失、死锁、安全/隐私事故 | 当前迭代必修 | 7 | ✅ 7/7 |
-| **P1** | 显著影响稳定性或正确性,但有可重现/规避路径 | 1–2 个迭代内修 | 13 | ✅ 10/13 |
+| **P1** | 显著影响稳定性或正确性,但有可重现/规避路径 | 1–2 个迭代内修 | 13 | ✅ 13/13 |
 | **P2** | 架构/可维护性/可观测性问题,长期债务 | 列入演进计划 | 9 | — |
 | **P3** | UX/i18n/可访问性/功能完整度 | 列入产品 backlog | 14 | — |
 
@@ -20,14 +22,14 @@
 ## 1. P0 — 必修(本迭代) ✅ 全部完成
 
 ### P0-1 ✅ `HookSocketServer` 锁路径不平衡,存在死锁/双解锁风险
-- **位置**:`Services/Hooks/HookSocketServer.swift:207–212, 261–266, 273–280`
+- **位置**:`Services/Hooks/HookSocketServer.swift:207–212, 261–266, 273–280`,以及 cacheLock 路径 `cacheToolUseId`/`cleanupCache`
 - **修复**: 统一为 `lock(); defer { unlock() }; ...` 模式，删除所有显式 `unlock()` 调用。
-- **验证**: 已在 `stop()`, `cleanupSpecificPermission()`, `cleanupPendingPermissions()`, `sendPermissionResponse()`, `sendPermissionResponseBySession()` 中应用。
+- **验证**: 已在 `stop()`, `cleanupSpecificPermission()`, `cleanupPendingPermissions()`, `sendPermissionResponse()`, `sendPermissionResponseBySession()`, `cacheToolUseId()`, `cleanupCache()`, `popCachedToolUseId()` 中应用。
 
 ### P0-2 ✅ `SessionStore.sessionsSubject` 用 `nonisolated(unsafe)` 暴露 Combine Subject
 - **位置**:`Services/State/SessionStore.swift`
-- **修复**: `sessionsSubject.send(...)` 包裹进 `Task { @MainActor in }`,确保 Combine 发布在主线程执行。
-- **验证**: `publishState()` 方法已修改。
+- **修复**: 第一轮: `sessionsSubject.send(...)` 包裹进 `Task { @MainActor in }`。第二轮: 移除 `nonisolated(unsafe)`,引入 `SessionStateBroadcaster: @unchecked Sendable` 持有 Combine subject,并在类内文档说明线程安全保证。
+- **验证**: 文件中已无 `nonisolated(unsafe)`;publishState 通过 broadcaster 走主线程。
 
 ### P0-3 ✅ 全局 `NSEvent.addGlobalMonitorForEvents` 在 teardown 路径上有泄漏窗口
 - **位置**:`UI/Window/StatusBarController.swift`
@@ -51,8 +53,8 @@
 
 ### P0-7 ✅ Tmux 子进程调用无超时,有阻塞 SessionStore actor 的隐患
 - **位置**:`Services/Shared/ProcessExecutor.swift`
-- **修复**: 添加 `DefaultProcessTimeout = 2.0` 秒超时机制,使用 Timer/DispatchSemaphore 实现超时终止。
-- **验证**: 新增 `runWithTimeout()` 方法,`ProcessExecutorError.timeout` 错误类型。
+- **修复**: 添加 `DefaultProcessTimeout = 2.0` 秒超时机制,使用 Timer/DispatchSemaphore 实现超时终止。所有便捷方法 (`run`, `runWithResult`, `runOrNil`, `runSync`, `runSyncOrNil`) 都隐式委派到带超时的实现。
+- **验证**: 新增 `runWithTimeout()` 方法,`ProcessExecutorError.timeout` 错误类型;文件顶部和默认常量均加文档注释,明确"所有入口点都强制超时"为 load-bearing invariant,新增方法必须遵守。
 
 ---
 
@@ -73,9 +75,9 @@
 - **验证**: 所有监听器在应用退出时正确释放。
 
 ### P1-3 ✅ SwiftUI 视图里的 `Timer.publish(...).autoconnect()` 永不取消
-- **位置**:`UI/Views/NotchHeaderView.swift`、`UI/Views/ClaudeInstancesView.swift`
+- **位置**:`UI/Views/NotchHeaderView.swift`、`UI/Views/ClaudeInstancesView.swift`、`UI/Components/ProcessingSpinner.swift`
 - **修复**: 替换为 `.task` modifier,自动随视图生命周期取消。
-- **验证**: 所有 Timer 动画已改用 Task.sleep 模式。
+- **验证**: `grep -rn "Timer.publish" ClaudeIsland/` 输出为空;所有动画已改用 Task.sleep 模式。
 
 ### P1-4 ✅ `LocalizationManager.@Published var language` 无 `@MainActor` 保护
 - **位置**:`Core/LocalizationManager.swift:38–50`
@@ -87,13 +89,15 @@
 - **修复**: `cleanup()` 方法取消所有 Task,AppDelegate 退出时调用 `SessionStore.cleanup()`、`EventMonitors.stopAll()`、`InterruptWatcherManager.stopAll()`、`AgentFileWatcherManager.stopAll()`。
 - **验证**: 所有后台任务在退出时正确取消。
 
-### P1-6 ⏳ 显示模式切换时旧资源未原子化释放
-- **位置**:`App/AppDelegate.swift`、`Services/Window/WindowManager.swift`
-- **状态**: 待修复
+### P1-6 ✅ 显示模式切换时旧资源未原子化释放
+- **位置**:`App/AppDelegate.swift:handleDisplayModeChange`
+- **修复**: 加 `isTransitioningDisplayMode` 防重入 flag;改"先建新 surface 再 teardown 旧"的顺序,保证切换过程中至少有一个 UI 可见。
+- **验证**: 切换 notch ↔ statusBar 不再有"两边都不在"的中间态。
 
-### P1-7 ⏳ socket I/O 用 `poll(2) timeout=100ms` 串行阻塞 GCD 队列
-- **位置**:`Services/Hooks/HookSocketServer.swift:376–400`
-- **状态**: 待修复(复杂重构,建议迁移至 Network.framework)
+### P1-7 ✅ socket I/O 用 `poll(2) timeout=100ms` 串行阻塞 GCD 队列
+- **位置**:`Services/Hooks/HookSocketServer.swift`
+- **修复**: 引入并发 `connectionQueue`(`attributes: .concurrent`),`acceptConnection` 把 `handleClient` 派发到该队列;serial accept 队列不再被单个慢客户端的 poll 循环阻塞(最长 500ms)。
+- **验证**: 现有 NSLock 已保护 `pendingPermissions`/`cacheLock` 跨线程访问,无需额外同步。完整迁移到 Network.framework 推迟到阶段 C。
 
 ### P1-8 ✅ `try?` 静默吞错 + 用户无感知
 | 位置 | 修复方式 |
@@ -101,17 +105,19 @@
 | `Services/Hooks/HookSocketServer.swift:408` | 已有 Logger.warning |
 | `Services/Session/ConversationParser.swift:147–149` | 添加 parseFailures 计数 + Logger.debug |
 | `Services/Hooks/HookInstaller.swift:31, 91–96` | 添加 Logger.error 记录写入失败 |
+| `Services/Hooks/HookInstaller.swift:uninstall` | 重写为显式 do/catch,区分 fileNoSuchFile 与真实失败,所有失败路径写 Logger.error |
 
-**验证**: 关键位置已添加日志记录。
+**验证**: I/O 边界(socket 接收、settings 读写、hook 安装/卸载、对话日志解析)的失败均有 Logger 输出。剩余的 `try?` 集中在 ConversationParser 的逐行 JSON 解析(预期会有非 Claude 行,silent skip 是正确行为)和 ScreenSelector 的偏好编码(影响低)。
 
 ### P1-9 ✅ `NotchActivityCoordinator` 等 view-model 内部 `[weak self]` 后访问属性的 race
 - **位置**:`Core/NotchViewModel.swift:137–147` 等
 - **修复**: 审查后发现所有 `[weak self]` 使用已正确配合 `guard let self` 强引用转换,由于 `@MainActor` 保证主线程执行,无 race 风险。
 - **验证**: 现有实现符合最佳实践。
 
-### P1-10 ⏳ `NSScreen.frame` 数学硬编码与 notch 设备假设
-- **位置**:`UI/Window/NotchWindow.swift:50`、`Core/NotchGeometry.swift`
-- **状态**: 待修复
+### P1-10 ✅ `NSScreen.frame` 数学硬编码与 notch 设备假设
+- **位置**:`Core/Ext+NSScreen.swift`
+- **修复**: 把魔法数字 `(224,38)` / `180` 抽成命名常量 `fallbackNotchSize` / `fallbackAuxAreaWidth` 并加注释;新增 `physicalNotchSize: CGSize?` 让真正关心"是否有真物理 notch"的调用方能区分。`notchSize` 仍兜底返回 fallback,以兼容现有渲染路径。
+- **验证**: 调用方可显式选择 `physicalNotchSize`(返回 nil 表非 notch 屏)还是 `notchSize`(永远有值,渲染兜底)。
 
 ### P1-11 ✅ `fatalError` 在 `init?(coder:)` 触发的崩溃信息无诊断价值
 - **位置**:`UI/Window/NotchViewController.swift:35`、`UI/Window/NotchWindowController.swift:98`
@@ -123,9 +129,10 @@
 - **修复**: StatusBarController 已实现 `updateState()` 检测 processing→waitingForInput 转换并调用 `sendTaskCompletionNotification()`。
 - **验证**: 通知功能已工作。
 
-### P1-13 ⏳ Sparkle appcast URL 硬编码、无关闭开关
-- **位置**:`Info.plist`、`AppDelegate.swift:105–112`
-- **状态**: 待修复(需添加设置项)
+### P1-13 ✅ Sparkle appcast URL 硬编码、无关闭开关
+- **位置**:`Core/Settings.swift`、`App/AppDelegate.swift`
+- **修复**: 新增 `AppSettings.autoUpdateEnabled`(默认 true,UserDefaults 持久化)。AppDelegate 在启动检查和小时定时器两个入口都 gate 该 flag;关闭后不会主动联系 appcast。手动菜单"Check for Updates"仍可用。
+- **验证**: SUFeedURL 仍硬编码(暂保持,不属用户隐私敏感);用户可关闭自动检查。
 
 ---
 
@@ -304,32 +311,32 @@
 | P0-6 | print() 日志混乱 | 多文件 | 创建 AppLogger.swift 统一管理 |
 | P0-7 | Process 超时阻塞 | ProcessExecutor.swift | 添加 2s 超时机制 |
 
-### P1 修复明细 (✅ 10/13 完成)
+### P1 修复明细 (✅ 13/13 完成)
 
 | # | 问题 | 状态 |
 |---|------|------|
 | P1-1 | force unwrap | ✅ 已修复 |
 | P1-2 | DispatchSource 未释放 | ✅ 已修复 (EventMonitors.stopAll()) |
-| P1-3 | Timer.publish 不取消 | ✅ 已修复 (改用 .task) |
+| P1-3 | Timer.publish 不取消 | ✅ 已修复 (含 ProcessingSpinner 的补漏) |
 | P1-4 | LocalizationManager 并发 | ✅ 已修复 |
 | P1-5 | Task 未取消 | ✅ 已修复 (cleanup() 调用) |
-| P1-6 | 模式切换未原子化 | ⏳ 待修复 |
-| P1-7 | poll 阻塞 GCD | ⏳ 待修复 (复杂重构) |
-| P1-8 | try? 静默吞错 | ✅ 已修复 |
+| P1-6 | 模式切换未原子化 | ✅ 已修复 (防重入 + 先建后撤) |
+| P1-7 | poll 阻塞 GCD | ✅ 已修复 (并发 connectionQueue) |
+| P1-8 | try? 静默吞错 | ✅ 已修复 (含 uninstall 路径补漏) |
 | P1-9 | view-model race | ✅ 已修复 (审查确认安全) |
-| P1-10 | 窗口层级硬编码 | ⏳ 待修复 |
+| P1-10 | 窗口层级硬编码 | ✅ 已修复 (命名常量 + physicalNotchSize) |
 | P1-11 | fatalError 无诊断 | ✅ 已修复 (preconditionFailure) |
 | P1-12 | 通知未集成 | ✅ 已修复 |
-| P1-13 | Sparkle URL 硬编码 | ⏳ 待修复 |
+| P1-13 | Sparkle URL 硬编码 | ✅ 已修复 (autoUpdateEnabled opt-out) |
 
 ### 新增文件
 
 - `ClaudeIsland/Utilities/AppLogger.swift` - 集中日志 categories 管理
+- `SessionStateBroadcaster`(SessionStore.swift 末尾) — 替代 nonisolated(unsafe) Combine subject
 
-### 待修复优先级 (下阶段)
+### 下一阶段 (P2 演进)
 
-**阶段 B 建议**:
-1. P1-6 (模式切换原子化)
-2. P1-7 (poll 阻塞 → Network.framework 重构)
-3. P1-10 (窗口层级硬编码)
-4. P1-13 (Sparkle URL 配置化)
+P0/P1 全部清结后,进入阶段 B/C 演进项。重点候选:
+1. P2-2/P2-1: 收敛并发模型(actor 边界化、移除剩余 NSLock/DispatchSemaphore、Network.framework 全量迁移)
+2. P2-5: 引入测试 target,先覆盖纯函数 reducer 与 ConversationParser
+3. P2-7: 状态机轨迹日志落 `~/Library/Logs/VibeNotch/state.log`

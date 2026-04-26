@@ -60,6 +60,7 @@ enum AppSettings {
         static let notificationSound = "notificationSound"
         static let claudeDirectoryName = "claudeDirectoryName"
         static let displayMode = "displayMode"
+        static let autoUpdateEnabled = "autoUpdateEnabled"
     }
 
     // MARK: - Notification Sound
@@ -107,6 +108,25 @@ enum AppSettings {
         }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.displayMode)
+        }
+    }
+
+    // MARK: - Auto Update
+
+    /// Whether Sparkle should auto-check for updates. Defaults to true.
+    /// When false: no startup check, no hourly poll, no contact with appcast.
+    /// (Manual checks via the menu still work and are user-initiated.)
+    static var autoUpdateEnabled: Bool {
+        get {
+            // Use a presence-aware read so the default is true (not the
+            // implicit `false` UserDefaults returns for missing bools).
+            if defaults.object(forKey: Keys.autoUpdateEnabled) == nil {
+                return true
+            }
+            return defaults.bool(forKey: Keys.autoUpdateEnabled)
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.autoUpdateEnabled)
         }
     }
 }

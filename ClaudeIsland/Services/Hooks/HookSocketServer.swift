@@ -113,7 +113,16 @@ class HookSocketServer {
     private var acceptSource: DispatchSourceRead?
     private var eventHandler: HookEventHandler?
     private var permissionFailureHandler: PermissionFailureHandler?
+    /// Serial queue for accept() and response sends (kept fast — no blocking I/O).
     private let queue = DispatchQueue(label: "com.claudeisland.socket", qos: .userInitiated)
+    /// Concurrent queue for per-client read/parse work. handleClient() uses a
+    /// poll loop that can run up to ~500ms; running it concurrently keeps the
+    /// serial accept queue from stalling under bursty hook traffic.
+    private let connectionQueue = DispatchQueue(
+        label: "com.claudeisland.socket.connections",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     /// Pending permission requests indexed by toolUseId
     private var pendingPermissions: [String: PendingPermission] = [:]
@@ -308,11 +317,12 @@ class HookSocketServer {
         let key = cacheKey(sessionId: event.sessionId, toolName: event.tool, toolInput: event.toolInput)
 
         cacheLock.lock()
+        defer { cacheLock.unlock() }
+
         if toolUseIdCache[key] == nil {
             toolUseIdCache[key] = []
         }
         toolUseIdCache[key]?.append(toolUseId)
-        cacheLock.unlock()
 
         logger.debug("Cached tool_use_id for \(event.sessionId.prefix(8), privacy: .public) tool:\(event.tool ?? "?", privacy: .public) id:\(toolUseId.prefix(12), privacy: .public)")
     }
@@ -342,12 +352,15 @@ class HookSocketServer {
 
     /// Clean up cache entries for a session (on session end)
     private func cleanupCache(sessionId: String) {
-        cacheLock.lock()
-        let keysToRemove = toolUseIdCache.keys.filter { $0.hasPrefix("\(sessionId):") }
-        for key in keysToRemove {
-            toolUseIdCache.removeValue(forKey: key)
-        }
-        cacheLock.unlock()
+        let keysToRemove: [String] = {
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            let keys = toolUseIdCache.keys.filter { $0.hasPrefix("\(sessionId):") }
+            for key in keys {
+                toolUseIdCache.removeValue(forKey: key)
+            }
+            return keys
+        }()
 
         if !keysToRemove.isEmpty {
             logger.debug("Cleaned up \(keysToRemove.count) cache entries for session \(sessionId.prefix(8), privacy: .public)")
@@ -363,7 +376,12 @@ class HookSocketServer {
         var nosigpipe: Int32 = 1
         setsockopt(clientSocket, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
 
-        handleClient(clientSocket)
+        // Hand off to the concurrent connection queue so the serial accept
+        // queue isn't blocked by handleClient's poll loop. Multiple slow
+        // clients can now be drained in parallel.
+        connectionQueue.async { [weak self] in
+            self?.handleClient(clientSocket)
+        }
     }
 
     private func handleClient(_ clientSocket: Int32) {

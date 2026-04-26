@@ -2,7 +2,17 @@
 //  ProcessExecutor.swift
 //  ClaudeIsland
 //
-//  Shared utility for executing shell commands with proper error handling and timeout support
+//  Shared utility for executing shell commands with proper error handling and timeout support.
+//
+//  Timeout policy:
+//  ALL execution paths in this file enforce a timeout. The convenience methods
+//  (`run`, `runWithResult`, `runOrNil`, `runSync`, `runSyncOrNil`) all delegate
+//  to a timed implementation using `DefaultProcessTimeout` (2.0s). This is a
+//  load-bearing invariant — child processes must never block the actor or the
+//  caller indefinitely. If you add a new method that spawns a Process, route
+//  it through `runWithTimeout` (async) or replicate the DispatchSemaphore
+//  pattern in `runSync` (sync). Do NOT call `process.waitUntilExit()` directly
+//  without a timer guard.
 //
 
 import Foundation
@@ -42,7 +52,9 @@ struct ProcessResult: Sendable {
     var isSuccess: Bool { exitCode == 0 }
 }
 
-/// Default timeout for process execution (2 seconds)
+/// Default timeout (seconds) applied by every `ProcessExecutor` entry point that
+/// does not take an explicit timeout. Keeps short-lived shell calls (tmux, etc.)
+/// from blocking the actor or caller. Use `runWithTimeout` to override.
 let DefaultProcessTimeout: Double = 2.0
 
 /// Protocol for executing shell commands (enables testing)
@@ -63,7 +75,8 @@ actor ProcessExecutor: ProcessExecuting {
 
     private init() {}
 
-    /// Run a command asynchronously and return output (throws on failure)
+    /// Run a command asynchronously and return output (throws on failure).
+    /// Implicitly bounded by `DefaultProcessTimeout`; throws `.timeout` if exceeded.
     func run(_ executable: String, arguments: [String]) async throws -> String {
         let result = await runWithTimeout(executable, arguments: arguments, timeoutSeconds: DefaultProcessTimeout)
         switch result {
@@ -74,7 +87,8 @@ actor ProcessExecutor: ProcessExecuting {
         }
     }
 
-    /// Run a command asynchronously and return a full Result with exit code and stderr
+    /// Run a command asynchronously and return a full Result with exit code and stderr.
+    /// Implicitly bounded by `DefaultProcessTimeout`; returns `.failure(.timeout)` if exceeded.
     func runWithResult(_ executable: String, arguments: [String]) async -> Result<ProcessResult, ProcessExecutorError> {
         await runWithTimeout(executable, arguments: arguments, timeoutSeconds: DefaultProcessTimeout)
     }
@@ -151,8 +165,9 @@ actor ProcessExecutor: ProcessExecuting {
         }
     }
 
-    /// Run a command synchronously (for use in nonisolated contexts)
-    /// Returns Result instead of optional for better error handling
+    /// Run a command synchronously (for use in nonisolated contexts).
+    /// Returns Result instead of optional for better error handling.
+    /// Implicitly bounded by `DefaultProcessTimeout` via DispatchSemaphore guard.
     nonisolated func runSync(_ executable: String, arguments: [String]) -> Result<String, ProcessExecutorError> {
         let process = Process()
         let stdoutPipe = Pipe()

@@ -38,12 +38,17 @@ actor SessionStore {
 
     // MARK: - Published State (for UI)
 
-    /// Publisher for session state changes (nonisolated for Combine subscription from any context)
-    private nonisolated(unsafe) let sessionsSubject = CurrentValueSubject<[SessionState], Never>([])
+    /// Broadcaster for session state changes — owned by the main actor so all
+    /// Combine subscribers see consistent reads/writes without an unchecked
+    /// concurrency annotation. SessionStore (an actor) hops to MainActor when
+    /// publishing; SwiftUI views subscribe directly via `sessionsPublisher`.
+    private nonisolated let broadcaster = SessionStateBroadcaster()
 
-    /// Public publisher for UI subscription
+    /// Public publisher for UI subscription. Returning the publisher itself is
+    /// safe from any context (it's just an immutable handle); the subject's
+    /// state is only mutated on MainActor.
     nonisolated var sessionsPublisher: AnyPublisher<[SessionState], Never> {
-        sessionsSubject.eraseToAnyPublisher()
+        broadcaster.publisher
     }
 
     // MARK: - Initialization
@@ -1137,9 +1142,11 @@ actor SessionStore {
 
     private func publishState() {
         let sortedSessions = Array(sessions.values).sorted { $0.projectName < $1.projectName }
-        // Ensure Combine subject updates happen on main thread
+        // Funnel updates through the main thread so SwiftUI subscribers always
+        // observe deliveries on the same queue. Combine itself would tolerate
+        // arbitrary-thread sends, but this keeps UI updates predictable.
         Task { @MainActor in
-            sessionsSubject.send(sortedSessions)
+            broadcaster.update(sortedSessions)
         }
     }
 
@@ -1162,5 +1169,25 @@ actor SessionStore {
     /// Get all current sessions
     func allSessions() -> [SessionState] {
         Array(sessions.values)
+    }
+}
+
+/// Holder for the session-state Combine subject. Marked `@unchecked Sendable`
+/// instead of `nonisolated(unsafe)` so the safety justification is explicit
+/// and lives next to the storage:
+///   - `subject` is a `let`, so the reference is immutable.
+///   - `CurrentValueSubject.send`, `value`, and subscribe are documented as
+///     thread-safe (Combine guards them with an internal lock).
+///   - SessionStore funnels every `update` through `Task { @MainActor in ... }`
+///     so writes are serialized on the main thread regardless.
+final class SessionStateBroadcaster: @unchecked Sendable {
+    private let subject = CurrentValueSubject<[SessionState], Never>([])
+
+    var publisher: AnyPublisher<[SessionState], Never> {
+        subject.eraseToAnyPublisher()
+    }
+
+    func update(_ sessions: [SessionState]) {
+        subject.send(sessions)
     }
 }

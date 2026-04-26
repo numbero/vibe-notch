@@ -155,44 +155,59 @@ struct DisplayModeRow: View {
     let currentMode: DisplayMode
     let onChange: (DisplayMode) -> Void
 
+    @State private var isExpanded = false
     @State private var isHovered = false
 
     var body: some View {
-        Button {
-            // Toggle between modes
-            let nextMode: DisplayMode = currentMode == .notch ? .statusBar : .notch
-            onChange(nextMode)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: currentMode.icon)
-                    .font(.system(size: 12))
-                    .foregroundColor(textColor)
-                    .frame(width: 16)
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: currentMode.icon)
+                        .font(.system(size: 12))
+                        .foregroundColor(textColor)
+                        .frame(width: 16)
 
-                Text(LString.displayMode.localized)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(textColor)
+                    Text(LString.displayMode.localized)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(textColor)
 
-                Spacer()
+                    Spacer()
 
-                Text(currentMode.displayName)
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.4))
+                    Text(currentMode.displayName)
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.4))
 
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.3))
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.4))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(isHovered ? Color.white.opacity(0.08) : Color.clear)
+                )
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(isHovered ? Color.white.opacity(0.08) : Color.clear)
-            )
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+
+            if isExpanded {
+                VStack(spacing: 2) {
+                    ForEach(DisplayMode.allCases, id: \.rawValue) { mode in
+                        PickerOptionRow(label: mode.displayName, isSelected: currentMode == mode) {
+                            onChange(mode)
+                            withAnimation(.easeInOut(duration: 0.2)) { isExpanded = false }
+                        }
+                    }
+                }
+                .padding(.leading, 28)
+                .padding(.top, 4)
+            }
         }
-        .buttonStyle(.plain)
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
     }
 
     private var textColor: Color {
@@ -605,44 +620,59 @@ struct MenuToggleRow: View {
 
 struct LanguageRow: View {
     @ObservedObject private var localizationManager = LocalizationManager.shared
+    @State private var isExpanded = false
     @State private var isHovered = false
 
     var body: some View {
-        Button {
-            // Toggle between languages
-            let nextLanguage: AppLanguage = localizationManager.language == .english ? .chinese : .english
-            localizationManager.setLanguage(nextLanguage)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: localizationManager.language.icon)
-                    .font(.system(size: 12))
-                    .foregroundColor(textColor)
-                    .frame(width: 16)
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: localizationManager.language.icon)
+                        .font(.system(size: 12))
+                        .foregroundColor(textColor)
+                        .frame(width: 16)
 
-                Text(LString.language.localized)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(textColor)
+                    Text(LString.language.localized)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(textColor)
 
-                Spacer()
+                    Spacer()
 
-                Text(localizationManager.language.displayName)
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.4))
+                    Text(localizationManager.language.displayName)
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.4))
 
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.3))
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.4))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(isHovered ? Color.white.opacity(0.08) : Color.clear)
+                )
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(isHovered ? Color.white.opacity(0.08) : Color.clear)
-            )
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+
+            if isExpanded {
+                VStack(spacing: 2) {
+                    ForEach(AppLanguage.allCases, id: \.rawValue) { lang in
+                        PickerOptionRow(label: lang.displayName, isSelected: localizationManager.language == lang) {
+                            localizationManager.setLanguage(lang)
+                            withAnimation(.easeInOut(duration: 0.2)) { isExpanded = false }
+                        }
+                    }
+                }
+                .padding(.leading, 28)
+                .padding(.top, 4)
+            }
         }
-        .buttonStyle(.plain)
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
     }
 
     private var textColor: Color {
@@ -676,10 +706,6 @@ struct NotificationTestRow: View {
                     Text(LString.testNotificationSent.localized)
                         .font(.system(size: 11))
                         .foregroundColor(TerminalColors.green)
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.3))
                 }
             }
             .padding(.horizontal, 12)
@@ -708,5 +734,45 @@ struct NotificationTestRow: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             showSentIndicator = false
         }
+    }
+}
+
+// MARK: - Shared Picker Option Row
+
+private struct PickerOptionRow: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(isSelected ? TerminalColors.green : Color.white.opacity(0.2))
+                    .frame(width: 6, height: 6)
+
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(isHovered ? 1.0 : 0.7))
+
+                Spacer()
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(TerminalColors.green)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isHovered ? Color.white.opacity(0.06) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }

@@ -2,7 +2,7 @@
 //  StatusBarController.swift
 //  ClaudeIsland
 //
-//  Manages the status bar icon and popover for StatusBar display mode
+//  Manages the status bar icon and floating panel for StatusBar display mode
 //
 
 import AppKit
@@ -11,9 +11,11 @@ import SwiftUI
 
 class StatusBarController {
     private var statusItem: NSStatusItem?
-    private var popover: NSPopover?
-    private var eventMonitor: Any?
     private var statusBarButton: NSStatusBarButton?
+
+    private var panel: StatusBarPanel?
+    private var panelHostingController: NSHostingController<StatusBarContentView>?
+    private var panelEventMonitor: Any?
 
     private let viewModel: NotchViewModel
     private var cancellables = Set<AnyCancellable>()
@@ -66,19 +68,18 @@ class StatusBarController {
     }
 
     func teardown() {
-        hidePopover()
+        hidePanel()
         animationTimer?.invalidate()
         animationTimer = nil
-
-        if let monitor = eventMonitor {
-            NSEvent.removeMonitor(monitor)
-            eventMonitor = nil
-        }
 
         if let statusItem = statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
         }
+
+        panel?.close()
+        panel = nil
+        panelHostingController = nil
     }
 
     // MARK: - Animation Timer
@@ -194,52 +195,76 @@ class StatusBarController {
     // MARK: - Click Handling
 
     @objc private func handleStatusItemClick() {
-        if popover?.isShown == true {
-            hidePopover()
-        } else {
-            showPopover()
+        if panel?.isVisible == true {
+            hidePanel()
+            return
         }
+        guard let screen = statusItem?.button?.window?.screen ?? NSScreen.main else { return }
+        showPanel(on: screen)
     }
 
-    // MARK: - Popover Management
+    // MARK: - Panel Management
 
-    func showPopover() {
+    private func showPanel(on screen: NSScreen) {
         guard let statusItem = statusItem,
-              let button = statusItem.button else { return }
+              let button = statusItem.button,
+              let buttonWindow = button.window else { return }
 
-        // Create popover if needed
-        if popover == nil {
-            popover = NSPopover()
-            popover?.behavior = .transient
-            popover?.animates = true
-            popover?.contentSize = NSSize(width: 400, height: 500)
-            popover?.appearance = NSAppearance(named: .darkAqua)
+        let panelSize = NSSize(width: 400, height: 500)
 
-            let contentView = StatusBarContentView(viewModel: viewModel)
-            popover?.contentViewController = NSHostingController(rootView: contentView)
+        let buttonRectInWindow = button.convert(button.bounds, to: nil)
+        let buttonRectOnScreen = buttonWindow.convertToScreen(buttonRectInWindow)
+        let preferredX = buttonRectOnScreen.midX - panelSize.width / 2
+        let minX = screen.visibleFrame.minX + 8
+        let maxX = screen.visibleFrame.maxX - panelSize.width - 8
+        let originX = max(minX, min(preferredX, maxX))
+
+        // Reserve at least 24pt for the menu bar even when visibleFrame == frame
+        // (which happens on a fullscreen Space where the menu bar is auto-hiding).
+        let menuBarHeight = max(screen.frame.maxY - screen.visibleFrame.maxY, 24)
+        let topY = screen.frame.maxY - menuBarHeight - 4
+        let originY = topY - panelSize.height
+
+        let frame = NSRect(origin: NSPoint(x: originX, y: originY), size: panelSize)
+
+        if panel == nil {
+            let host = NSHostingController(rootView: StatusBarContentView(viewModel: viewModel))
+            host.view.wantsLayer = true
+            let p = StatusBarPanel(contentRect: frame)
+            p.contentViewController = host
+            panel = p
+            panelHostingController = host
         }
 
-        // Show popover anchored to status bar button
-        popover?.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+        guard let panel = panel else { return }
 
-        // Add event monitor to detect clicks outside
-        addEventMonitor()
+        // Set frame only once at display time; panel does not follow the menu bar afterwards.
+        panel.setFrame(frame, display: false)
+        panel.orderFrontRegardless()
+        panel.makeKey()
+
+        addPanelEventMonitor()
     }
 
-    func hidePopover() {
-        popover?.close()
-        popover = nil
+    private func hidePanel() {
+        panel?.orderOut(nil)
+        removePanelEventMonitor()
+    }
 
-        if let monitor = eventMonitor {
+    private func addPanelEventMonitor() {
+        panelEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self = self, let panel = self.panel else { return }
+            let mouseScreenLocation = NSEvent.mouseLocation
+            if !panel.frame.contains(mouseScreenLocation) {
+                self.hidePanel()
+            }
+        }
+    }
+
+    private func removePanelEventMonitor() {
+        if let monitor = panelEventMonitor {
             NSEvent.removeMonitor(monitor)
-            eventMonitor = nil
-        }
-    }
-
-    private func addEventMonitor() {
-        // Monitor for clicks outside the popover to close it
-        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.hidePopover()
+            panelEventMonitor = nil
         }
     }
 }

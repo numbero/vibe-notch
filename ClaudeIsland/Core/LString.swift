@@ -123,4 +123,11 @@ struct LString {
     // MARK: - App Name
 
     static let vibeNotch = "vibeNotch"
+
+    // MARK: - Notifications
+
+    static let taskComplete = "taskComplete"
+    static let claudeReadyForInput = "claudeReadyForInput"
+    static let permissionRequired = "permissionRequired"
+    static let needsYourApproval = "needsYourApproval"
 }

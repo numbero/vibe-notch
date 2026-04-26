@@ -23,6 +23,10 @@ class StatusBarController {
     private var isReadyForInput: Bool = false
     private var isCompacting: Bool = false
 
+    // Track previous states for notification triggers
+    private var wasProcessing: Bool = false
+    private var wasCompacting: Bool = false
+
     // Animation timer for pulsing effect
     private var animationTimer: Timer?
     private var pulsePhase: Double = 0
@@ -108,12 +112,35 @@ class StatusBarController {
     }
 
     private func updateState(from sessions: [SessionState]) {
+        // Track state transitions for notifications
+        let previouslyProcessing = wasProcessing
+        let previouslyCompacting = wasCompacting
+
+        // Update current states
         isProcessing = sessions.contains { $0.phase == .processing }
         isCompacting = sessions.contains { $0.phase == .compacting }
         hasPendingPermission = sessions.contains { $0.phase.isWaitingForApproval }
         isReadyForInput = sessions.contains { $0.phase == .waitingForInput }
 
+        // Store for next comparison
+        wasProcessing = isProcessing
+        wasCompacting = isCompacting
+
+        // Detect task completion: transition from processing/compacting to ready
+        // Only send notification if we were actively processing and now are ready
+        if (previouslyProcessing || previouslyCompacting) && !isProcessing && !isCompacting && isReadyForInput {
+            // Find the session that just completed to get its title
+            let completedSession = sessions.first { $0.phase == .waitingForInput }
+            sendTaskCompletionNotification(sessionTitle: completedSession?.displayTitle)
+        }
+
         updateIcon()
+    }
+
+    private func sendTaskCompletionNotification(sessionTitle: String?) {
+        Task {
+            await SystemNotificationService.shared.sendTaskCompletionNotification(sessionTitle: sessionTitle)
+        }
     }
 
     // MARK: - Icon Management

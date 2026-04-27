@@ -332,8 +332,12 @@
 
 ### 新增文件
 
-- `ClaudeIsland/Utilities/AppLogger.swift` - 集中日志 categories 管理
-- `SessionStateBroadcaster`(SessionStore.swift 末尾) — 替代 nonisolated(unsafe) Combine subject
+- `ClaudeIsland/Utilities/AppLogger.swift` — 集中日志 categories 管理 (P0-6)
+- `SessionStateBroadcaster`(SessionStore.swift 末尾) — 替代 nonisolated(unsafe) Combine subject (P0-2)
+- `ClaudeIsland/Utilities/StateTraceLogger.swift` — SessionPhase 转换文件 sink (P2-7)
+- `ClaudeIsland/Utilities/Analytics.swift` — Mixpanel 薄壳,gate `analyticsEnabled` (P2-8)
+- `ClaudeIsland/Utilities/CrashReporter.swift` — NSException + signal 崩溃记录 (P2-9)
+- `ClaudeIsland/UI/Window/DisplaySurface.swift` — 显示模式生命周期协议 (P2-6)
 
 ## 9. 当前状态核查与剩余任务 (2026-04-26 复审)
 
@@ -372,19 +376,46 @@ P0/P1 全部完结后对当前源码做了一次核查,P2/P3 的实际状态如�
 | P3-13 | empty/loading 反馈 | ❌ 未做 | ChatView.isLoading 无 reload 入口 |
 | P3-14 | Updater UX | ⚠️ 部分 | `NotchUserDriver` 已实现 Sparkle 状态机;P1-13 加了 opt-out;但无"上次检查时间"显示 |
 
-### 推荐的下一阶段执行顺序
+### 推荐的下一阶段执行顺序(2026-04-27 修订)
 
-**阶段 B(可观测+测试,2-3 周)** — 与 roadmap 第 5 节对齐,建议起手:
-1. **P2-7 文件 sink + 状态机轨迹** — 最低成本最高 ROI,把 SessionPhase 转换在 SessionStore.process 出口加 Logger.info,补一个 `~/Library/Logs/VibeNotch/` 滚动 sink。后续所有 P0/P1 类问题排查都依赖它。
-2. **P2-5 测试 target** — 先把 `ConversationParser`/`TmuxSessionMatcher` 这两块纯函数测试覆盖起来,作为后续重构的护栏。
-3. **P3-6 硬编码字符串清理** — 一次性扫,`title: "打开"` 等几处 LString 化,顺手补 LocalizationManager 缺失 key 的断言。
+P0/P1 全清结、P2 中低风险 6 项完成后,剩余工作按"阻塞性"排序如下:
 
-**阶段 C 准备(并发收敛)** — 依赖阶段 B 的测试护栏:
-4. **P2-1 SessionStore 拆分** + **P2-6 DisplaySurface 协议** — 重构需要测试做安全网,先做 P2-5 再动这两项。
-5. **P2-2 并发收敛** — 剩余 5 处 `nonisolated(unsafe)` + 8 处 `NSLock`/`DispatchSemaphore` 需要逐处改写,Network.framework 替换 poll 也归此项。
+**关键阻塞项(优先处理)**
 
-**阶段 D 候选(用户感知)** — 可与上面并行:
-6. **P3-12 通知开关** + **P3-10 非 notch 降级** — 都是低成本、用户体验直接改善,可顺便加到设置面板。
-7. **P2-8 analytics opt-out** — 隐私合规相关,接到设置面板比较快。
+1. **P2-5 测试 target**(阻塞 P2-1/P2-4) — 当前 Xcode 项目用 `PBXFileSystemSynchronizedRootGroup`,纯靠 Edit 工具改 `.pbxproj` 不可靠。需要在 Xcode GUI 里 `File → New → Target → Unit Testing Bundle`。建好后:
+   - 写 `ConversationParserTests`(用 fixture jsonl 喂 parser,断言输出 ChatHistoryItem 结构)
+   - 写 `TmuxSessionMatcherTests`(用假 cwd/sessionFiles 验证匹配评分)
+   - 写 `SessionPhaseTransitionTests`(验证 `canTransition` 矩阵)
+   - 把 `xcodebuild -scheme ClaudeIsland test` 接 GitHub Actions
+2. **设置面板 UI 接线**(阻塞 P2-8/P1-13 的可见性) — 已有 `analyticsEnabled` 和 `autoUpdateEnabled` 两个布尔在 `AppSettings` 但没暴露给用户。在 `NotchMenuView` 设置区加两个 toggle,用户才能真正使用 opt-out。
 
-**未排期(长期 backlog)**:P3-1~4(a11y 一次性扫)、P3-5(扩语言)、P3-7~9/11/13、P2-9(崩溃上报)。
+**用户感知(轻量、无依赖)**
+
+3. **P3-6 硬编码字符串清理** — 一次性扫:
+   - `App/AppDelegate.swift:285` `title: "打开"` → `LString.notificationOpen.localized`
+   - `UI/Views/ChatView.swift:263, 277` "Loading messages...", "No messages yet"
+   - `UI/Components/ClaudeDirPickerRow.swift:121-122` 两个英文字面量
+4. **P3-10 非 notch 设备自动降级** — `setupUIForCurrentMode` 检测 `screen.physicalNotchSize == nil` 时自动 fallback 到 `.statusBar`(P1-10 已暴露 `physicalNotchSize` 接口,这里只是消费它)。
+5. **P3-12 通知细粒度开关** — 在 Settings 加 `taskCompletionNotificationEnabled` / `permissionRequestNotificationEnabled`,在 `SystemNotificationService` 里 gate。
+
+**测试护栏建立后再做(高风险重构)**
+
+6. **P2-1 SessionStore 拆分** — 把 reducer 抽到 `SessionEventReducer.swift`(纯函数好测),`SessionEnricher` 处理副作用层。SessionStore 只持有 sessions 和 broadcaster。
+7. **P2-4 单例 → 轻量 DI** — 引入 `AppContext` 持 `processExecutor`/`sessionStore`/`hookServer`,逐层注入。与 P2-1 一起做更自然。
+8. **P2-2 全量并发收敛** — 剩余 NSLock/DispatchSemaphore 替换为 actor + AsyncStream;HookSocketServer 迁 `Network.framework`;最终目标 `-strict-concurrency=complete` 零 warning。
+
+**Backlog(可与主线并行)**
+
+- **P3-1~4 a11y 一次性扫**:VoiceOver、键盘、对比度、reduced-motion(可单独 PR)
+- **P3-5 扩语言**:先扫 LString 在 zh-Hans 缺失的 key,再加 ja/zh-Hant/es/fr lproj
+- **P3-7 onboarding** + **P3-8 a11y 权限引导** + **P3-9 失败上 UI**(Diagnostics 面板)
+- **P3-11 多显示器拔插**:`ScreenObserver` 触发后校验目标屏存在
+- **P3-13 empty/loading 反馈**:ChatView 加 reload 按钮、ClaudeInstancesView 加快捷动作
+- **P3-14 Updater UX**:展示"上次检查时间"
+
+### 当前累计完成度
+
+- **P0**: 7/7 ✅
+- **P1**: 13/13 ✅
+- **P2**: 6/9 ✅(中低风险全部完成);3/9 ⏳(P2-1/P2-4/P2-5,需测试基线)
+- **P3**: 0/14 + 1 部分(P3-14 Sparkle opt-out 已通过 P1-13 部分实现)

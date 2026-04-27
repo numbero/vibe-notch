@@ -9,7 +9,7 @@ import AppKit
 import Combine
 import SwiftUI
 
-class NotchWindowController: NSWindowController {
+class NotchWindowController: NSWindowController, DisplaySurface {
     let viewModel: NotchViewModel
     private let screen: NSScreen
     private var cancellables = Set<AnyCancellable>()
@@ -96,5 +96,22 @@ class NotchWindowController: NSWindowController {
 
     required init?(coder: NSCoder) {
         preconditionFailure("NotchWindowController does not support coder-based initialization; use init(viewModel:) instead.")
+    }
+
+    // MARK: - DisplaySurface
+
+    /// Surface setup for NotchWindowController is performed in `init` (the
+    /// window must exist before the controller is useful). This method is a
+    /// no-op so callers can treat all surfaces uniformly.
+    func setup() {
+        // Already set up at init time.
+    }
+
+    /// Take the window down. Idempotent — safe to call from display-mode
+    /// switches and from app teardown.
+    func teardown() {
+        window?.orderOut(nil)
+        window?.close()
+        cancellables.removeAll()
     }
 }

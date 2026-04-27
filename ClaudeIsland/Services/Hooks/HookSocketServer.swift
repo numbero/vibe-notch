@@ -593,8 +593,11 @@ class HookSocketServer {
 /// Type-erasing codable wrapper for heterogeneous values
 /// Used to decode JSON objects with mixed value types
 struct AnyCodable: Codable, @unchecked Sendable {
-    /// The underlying value (nonisolated(unsafe) because Any is not Sendable)
-    nonisolated(unsafe) let value: Any
+    /// The underlying value. `Any` isn't Sendable so the struct is
+    /// `@unchecked Sendable` — `AnyCodable` is treated as immutable
+    /// post-decode and only flows from socket parse → SessionState, never
+    /// mutated, which is the safety contract.
+    let value: Any
 
     /// Initialize with any value
     init(_ value: Any) {

@@ -8,7 +8,6 @@
 
 import Combine
 import Foundation
-import Mixpanel
 import os.log
 
 /// Central state manager for all Claude sessions
@@ -60,6 +59,11 @@ actor SessionStore {
     /// Process any session event - the ONLY way to mutate state
     func process(_ event: SessionEvent) async {
         Self.logger.debug("Processing: \(String(describing: event), privacy: .public)")
+
+        // Snapshot phases so we can log every SessionPhase transition from
+        // the single dispatch site instead of instrumenting ~13 mutation sites.
+        let before = sessions.mapValues { $0.phase }
+        let eventLabel = Self.eventLabel(for: event)
 
         switch event {
         case .hookReceived(let hookEvent):
@@ -121,7 +125,47 @@ actor SessionStore {
             break
         }
 
+        // Diff the phase snapshot and emit one trace line per actual transition.
+        // Catches new sessions (no `before` entry) and removals (no `after` entry).
+        let after = sessions.mapValues { $0.phase }
+        let allIds = Set(before.keys).union(after.keys)
+        for id in allIds {
+            let oldPhase = before[id]
+            let newPhase = after[id]
+            if oldPhase != newPhase {
+                StateTraceLogger.shared.transition(
+                    sessionId: id,
+                    from: oldPhase.map { String(describing: $0) } ?? "<none>",
+                    to: newPhase.map { String(describing: $0) } ?? "<gone>",
+                    event: eventLabel
+                )
+            }
+        }
+
         publishState()
+    }
+
+    /// Short label for SessionEvent used in trace lines (avoids the noisy
+    /// associated-value pretty print).
+    private static func eventLabel(for event: SessionEvent) -> String {
+        switch event {
+        case .hookReceived(let h): return "hook(\(h.event))"
+        case .permissionApproved: return "permissionApproved"
+        case .permissionDenied: return "permissionDenied"
+        case .permissionSocketFailed: return "permissionSocketFailed"
+        case .fileUpdated: return "fileUpdated"
+        case .interruptDetected: return "interruptDetected"
+        case .clearDetected: return "clearDetected"
+        case .sessionEnded: return "sessionEnded"
+        case .loadHistory: return "loadHistory"
+        case .historyLoaded: return "historyLoaded"
+        case .toolCompleted: return "toolCompleted"
+        case .subagentStarted: return "subagentStarted"
+        case .subagentToolExecuted: return "subagentToolExecuted"
+        case .subagentToolCompleted: return "subagentToolCompleted"
+        case .subagentStopped: return "subagentStopped"
+        case .agentFileUpdated: return "agentFileUpdated"
+        }
     }
 
     // MARK: - Hook Event Processing
@@ -131,9 +175,9 @@ actor SessionStore {
         let isNewSession = sessions[sessionId] == nil
         var session = sessions[sessionId] ?? createSession(from: event)
 
-        // Track new session in Mixpanel
+        // Track new session in analytics (gated by opt-out)
         if isNewSession {
-            Mixpanel.mainInstance().track(event: "Session Started")
+            Analytics.track("Session Started")
         }
 
         session.pid = event.pid

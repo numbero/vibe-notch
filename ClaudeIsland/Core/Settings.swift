@@ -61,6 +61,7 @@ enum AppSettings {
         static let claudeDirectoryName = "claudeDirectoryName"
         static let displayMode = "displayMode"
         static let autoUpdateEnabled = "autoUpdateEnabled"
+        static let analyticsEnabled = "analyticsEnabled"
     }
 
     // MARK: - Notification Sound
@@ -127,6 +128,24 @@ enum AppSettings {
         }
         set {
             defaults.set(newValue, forKey: Keys.autoUpdateEnabled)
+        }
+    }
+
+    // MARK: - Analytics
+
+    /// Whether anonymous usage analytics (Mixpanel) are enabled. Defaults to
+    /// true. When false: Mixpanel is never initialized, and `track()` calls
+    /// gated by `Analytics.track(...)` no-op. Existing distinct id is left in
+    /// UserDefaults but unused.
+    static var analyticsEnabled: Bool {
+        get {
+            if defaults.object(forKey: Keys.analyticsEnabled) == nil {
+                return true
+            }
+            return defaults.bool(forKey: Keys.analyticsEnabled)
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.analyticsEnabled)
         }
     }
 }

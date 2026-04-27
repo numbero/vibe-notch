@@ -10,7 +10,7 @@ import Combine
 import os.log
 import SwiftUI
 
-class StatusBarController {
+class StatusBarController: DisplaySurface {
     private var statusItem: NSStatusItem?
     private var statusBarButton: NSStatusBarButton?
 

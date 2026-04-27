@@ -5,6 +5,7 @@
 > **更新日志**:
 > - 2026-04-26 (上午) 完成 P0 7/7 + P1 10/13(声明)
 > - 2026-04-26 (下午) 复审发现 P0-1/P0-2/P0-7/P1-3 有遗漏,已补齐;并完成剩余 P1-6/P1-7/P1-8/P1-10/P1-13。当前 P0 + P1 全部完成。
+> - 2026-04-27 完成 P2 中低风险 6 项:P2-2(并发收敛中低风险部分)、P2-3(已就位)、P2-6(DisplaySurface 协议)、P2-7(状态轨迹日志+文件 sink)、P2-8(analytics opt-out)、P2-9(轻量崩溃上报)。P2-1/P2-4/P2-5 推迟(需测试基线/Xcode project 编辑)。
 
 ---
 
@@ -14,7 +15,7 @@
 | --- | --- | --- | --- | --- |
 | **P0** | 可能导致崩溃、数据丢失、死锁、安全/隐私事故 | 当前迭代必修 | 7 | ✅ 7/7 |
 | **P1** | 显著影响稳定性或正确性,但有可重现/规避路径 | 1–2 个迭代内修 | 13 | ✅ 13/13 |
-| **P2** | 架构/可维护性/可观测性问题,长期债务 | 列入演进计划 | 9 | — |
+| **P2** | 架构/可维护性/可观测性问题,长期债务 | 列入演进计划 | 9 | ✅ 6/9 (中低风险) |
 | **P3** | UX/i18n/可访问性/功能完整度 | 列入产品 backlog | 14 | — |
 
 ---
@@ -334,9 +335,56 @@
 - `ClaudeIsland/Utilities/AppLogger.swift` - 集中日志 categories 管理
 - `SessionStateBroadcaster`(SessionStore.swift 末尾) — 替代 nonisolated(unsafe) Combine subject
 
-### 下一阶段 (P2 演进)
+## 9. 当前状态核查与剩余任务 (2026-04-26 复审)
 
-P0/P1 全部清结后,进入阶段 B/C 演进项。重点候选:
-1. P2-2/P2-1: 收敛并发模型(actor 边界化、移除剩余 NSLock/DispatchSemaphore、Network.framework 全量迁移)
-2. P2-5: 引入测试 target,先覆盖纯函数 reducer 与 ConversationParser
-3. P2-7: 状态机轨迹日志落 `~/Library/Logs/VibeNotch/state.log`
+P0/P1 全部完结后对当前源码做了一次核查,P2/P3 的实际状态如下(只列与之前不同/可量化的):
+
+### P2 实际状态(2026-04-27 更新)
+
+| # | 项目 | 状态 | 证据 |
+|---|------|------|------|
+| P2-1 | SessionStore 拆分 | ⏳ 推迟 | 1193 行重构,需先建 P2-5 测试护栏。本轮跳过 |
+| P2-2 | 并发模型收敛 | ✅ 已做(中低风险部分) | 实际代码中的 `nonisolated(unsafe)` 已清零(`ProcessExecutor.shared`、`AnyCodable.value`、SessionStore 内 P0-2 已处理);剩余 NSLock/DispatchSemaphore 经评估必须保留(跨队列同步 + 同步超时原语,改 actor 是阶段 C) |
+| P2-3 | Core/ 目录拆分 | ✅ 已做 | Core/ 子文件按 11 个职责分布,边界清晰 |
+| P2-4 | 单例 → DI | ⏳ 推迟 | 与 P2-1 联动,需测试护栏 |
+| P2-5 | 自动化测试 | ⏳ 推迟 | 需修改 `.pbxproj`(synchronized folders 不覆盖 test target),留给手工 Xcode 集成 |
+| P2-6 | DisplaySurface 协议 | ✅ 已做 | 新增 `UI/Window/DisplaySurface.swift`,`StatusBarController` 与 `NotchWindowController` 都已 conform |
+| P2-7 | 结构化日志 / 文件 sink | ✅ 已做 | 新增 `Utilities/StateTraceLogger.swift`,有 2 MB 滚动文件 sink 落 `~/Library/Logs/VibeNotch/state.log`;`SessionStore.process` 通过 phase 快照 diff 在单一位置记录所有 SessionPhase 转换 |
+| P2-8 | Mixpanel opt-out | ✅ 已做 | 新增 `AppSettings.analyticsEnabled` + `Utilities/Analytics.swift` thin gate;关闭时 Mixpanel 不会初始化,所有 track/flush 为 no-op;AppDelegate/SessionStore 直接 Mixpanel 调用全部走 Analytics |
+| P2-9 | 崩溃上报 | ✅ 已做 | 新增 `Utilities/CrashReporter.swift`(无 SPM 依赖,基于 `NSSetUncaughtExceptionHandler` + `signal(2)` 6 个致命信号),崩溃落 `~/Library/Logs/VibeNotch/CrashReports/<timestamp>.log`,然后 SIG_DFL 重抛让 OS 也产报告 |
+
+### P3 实际状态
+
+| # | 项目 | 状态 | 证据 |
+|---|------|------|------|
+| P3-1 | VoiceOver | ❌ 未做 | UI/Views/ 下 0 处 `.accessibilityLabel(` |
+| P3-2 | 键盘导航 | ❌ 未做 | 无 `.focusable()` 配置 |
+| P3-3 | WCAG 对比度 | ❌ 未做 | 仍用 `Color.white.opacity(...)` |
+| P3-4 | reduced-motion | ❌ 未做 | 无 `accessibilityReduceMotion` 引用 |
+| P3-5 | 多语言扩展 | ❌ 仍仅 en+zh-Hans | LocalizationManager 已就位,需扩 lproj |
+| P3-6 | 硬编码字符串 | ❌ 未做 | `AppDelegate.swift:285` 仍有 `title: "打开"`;`ChatView.swift:263, 277` 仍有 "Loading messages..."、"No messages yet";`ClaudeDirPickerRow.swift:121-122` 仍有英文字面量 |
+| P3-7 | onboarding | ❌ 未做 | HookInstaller 仍静默安装 |
+| P3-8 | a11y 权限引导 | ❌ 未做 | — |
+| P3-9 | 失败上 UI | ❌ 未做 | 仍只 Logger,无 Diagnostics 面板 |
+| P3-10 | 非 notch 设备降级 | ❌ 未做 | `setupUIForCurrentMode` / `handleDisplayModeChange` 不读 `hasPhysicalNotch`;P1-10 仅暴露了 `physicalNotchSize` 接口,调用方未消费 |
+| P3-11 | 多显示器拔插 | ❌ 未做 | `ScreenObserver` 触发后无目标屏校验 |
+| P3-12 | 通知细粒度开关 | ❌ 未做 | Settings.swift 仅 `notificationSound`,无"任务完成"/"权限请求"分项 toggle |
+| P3-13 | empty/loading 反馈 | ❌ 未做 | ChatView.isLoading 无 reload 入口 |
+| P3-14 | Updater UX | ⚠️ 部分 | `NotchUserDriver` 已实现 Sparkle 状态机;P1-13 加了 opt-out;但无"上次检查时间"显示 |
+
+### 推荐的下一阶段执行顺序
+
+**阶段 B(可观测+测试,2-3 周)** — 与 roadmap 第 5 节对齐,建议起手:
+1. **P2-7 文件 sink + 状态机轨迹** — 最低成本最高 ROI,把 SessionPhase 转换在 SessionStore.process 出口加 Logger.info,补一个 `~/Library/Logs/VibeNotch/` 滚动 sink。后续所有 P0/P1 类问题排查都依赖它。
+2. **P2-5 测试 target** — 先把 `ConversationParser`/`TmuxSessionMatcher` 这两块纯函数测试覆盖起来,作为后续重构的护栏。
+3. **P3-6 硬编码字符串清理** — 一次性扫,`title: "打开"` 等几处 LString 化,顺手补 LocalizationManager 缺失 key 的断言。
+
+**阶段 C 准备(并发收敛)** — 依赖阶段 B 的测试护栏:
+4. **P2-1 SessionStore 拆分** + **P2-6 DisplaySurface 协议** — 重构需要测试做安全网,先做 P2-5 再动这两项。
+5. **P2-2 并发收敛** — 剩余 5 处 `nonisolated(unsafe)` + 8 处 `NSLock`/`DispatchSemaphore` 需要逐处改写,Network.framework 替换 poll 也归此项。
+
+**阶段 D 候选(用户感知)** — 可与上面并行:
+6. **P3-12 通知开关** + **P3-10 非 notch 降级** — 都是低成本、用户体验直接改善,可顺便加到设置面板。
+7. **P2-8 analytics opt-out** — 隐私合规相关,接到设置面板比较快。
+
+**未排期(长期 backlog)**:P3-1~4(a11y 一次性扫)、P3-5(扩语言)、P3-7~9/11/13、P2-9(崩溃上报)。

@@ -1,6 +1,5 @@
 import AppKit
 import IOKit
-import Mixpanel
 import os.log
 import Sparkle
 import SwiftUI
@@ -41,21 +40,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Install crash handlers as early as possible so we still capture
+        // failures during the rest of startup (Mixpanel init, hook install,
+        // etc.). Reports land in ~/Library/Logs/VibeNotch/CrashReports/.
+        CrashReporter.install()
+
         if !ensureSingleInstance() {
             NSApplication.shared.terminate(nil)
             return
         }
 
-        Mixpanel.initialize(token: "49814c1436104ed108f3fc4735228496")
-
         let distinctId = getOrCreateDistinctId()
-        Mixpanel.mainInstance().identify(distinctId: distinctId)
+        Analytics.bootstrapIfEnabled(
+            token: "49814c1436104ed108f3fc4735228496",
+            distinctId: distinctId
+        )
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
         let osVersion = Foundation.ProcessInfo.processInfo.operatingSystemVersionString
 
-        Mixpanel.mainInstance().registerSuperProperties([
+        Analytics.registerSuperProperties([
             "app_version": version,
             "build_number": build,
             "macos_version": osVersion
@@ -63,14 +68,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         fetchAndRegisterClaudeVersion()
 
-        Mixpanel.mainInstance().people.set(properties: [
+        Analytics.setPeopleProperties([
             "app_version": version,
             "build_number": build,
             "macos_version": osVersion
         ])
 
-        Mixpanel.mainInstance().track(event: "App Launched")
-        Mixpanel.mainInstance().flush()
+        Analytics.track("App Launched")
+        Analytics.flush()
 
         // Set up notification center delegate for foreground notifications
         UNUserNotificationCenter.current().delegate = self
@@ -230,7 +235,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        Mixpanel.mainInstance().flush()
+        Analytics.flush()
         updateCheckTimer?.invalidate()
         screenObserver = nil
         statusBarController?.teardown()
@@ -391,8 +396,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                   let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
                   let version = json["version"] as? String else { continue }
 
-            Mixpanel.mainInstance().registerSuperProperties(["claude_code_version": version])
-            Mixpanel.mainInstance().people.set(properties: ["claude_code_version": version])
+            Analytics.registerSuperProperties(["claude_code_version": version])
+            Analytics.setPeopleProperties(["claude_code_version": version])
             return
         }
     }

@@ -67,8 +67,9 @@ protocol ProcessExecuting: Sendable {
 
 /// Default implementation using Foundation.Process
 actor ProcessExecutor: ProcessExecuting {
-    /// Shared instance (nonisolated(unsafe) required for actor init in static context)
-    nonisolated(unsafe) static let shared = ProcessExecutor()
+    /// Shared instance. `ProcessExecutor` is an actor so the static let is
+    /// already Sendable; no `nonisolated(unsafe)` needed.
+    static let shared = ProcessExecutor()
 
     /// Logger for process execution (nonisolated static for cross-context access)
     nonisolated static let logger = AppLogger.tmux

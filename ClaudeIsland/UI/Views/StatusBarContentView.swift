@@ -23,9 +23,10 @@ struct StatusBarContentView: View {
             // Content
             contentView
         }
-        .frame(width: 400)
+        .frame(maxWidth: .infinity)
         .frame(maxHeight: 500)
         .background(Color.black)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
         .preferredColorScheme(.dark)
         .onAppear {
             sessionMonitor.startMonitoring()

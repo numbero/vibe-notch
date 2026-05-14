@@ -257,7 +257,8 @@ class StatusBarController: DisplaySurface {
               let button = statusItem.button,
               let buttonWindow = button.window else { return }
 
-        let panelSize = NSSize(width: 400, height: 500)
+        let panelWidth = min(screen.frame.width * 0.5, 600)
+        let panelSize = NSSize(width: panelWidth, height: 500)
 
         let buttonRectInWindow = button.convert(button.bounds, to: nil)
         let buttonRectOnScreen = buttonWindow.convertToScreen(buttonRectInWindow)

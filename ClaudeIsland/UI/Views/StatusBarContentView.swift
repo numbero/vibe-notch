@@ -10,7 +10,7 @@ import SwiftUI
 
 struct StatusBarContentView: View {
     @ObservedObject var viewModel: NotchViewModel
-    @StateObject private var sessionMonitor = ClaudeSessionMonitor()
+    @ObservedObject var sessionMonitor: ClaudeSessionMonitor
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,9 +28,6 @@ struct StatusBarContentView: View {
         .background(Color.black)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .preferredColorScheme(.dark)
-        .onAppear {
-            sessionMonitor.startMonitoring()
-        }
     }
 
     // MARK: - Header

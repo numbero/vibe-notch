@@ -21,6 +21,10 @@ class StatusBarController: DisplaySurface {
     private let viewModel: NotchViewModel
     private var cancellables = Set<AnyCancellable>()
 
+    /// Session monitor owned here so hook events are tracked from setup(),
+    /// not lazily when the panel is first opened.
+    private var sessionMonitor: ClaudeSessionMonitor?
+
     private var isProcessing: Bool = false
     private var hasPendingPermission: Bool = false
     private var isReadyForInput: Bool = false
@@ -71,6 +75,12 @@ class StatusBarController: DisplaySurface {
         // from waking the runloop 50× per second.
         updateIcon()
 
+        // Start session monitoring immediately so hook events are captured
+        // from app launch, not lazily when the user first opens the panel.
+        let monitor = ClaudeSessionMonitor()
+        monitor.startMonitoring()
+        sessionMonitor = monitor
+
         // Observe session state changes
         observeSessionState()
     }
@@ -78,6 +88,9 @@ class StatusBarController: DisplaySurface {
     func teardown() {
         // Ensure event monitor is cleaned up even if panel wasn't shown
         removePanelEventMonitor()
+
+        sessionMonitor?.stopMonitoring()
+        sessionMonitor = nil
 
         hidePanel()
         animationTimer?.invalidate()
@@ -276,7 +289,8 @@ class StatusBarController: DisplaySurface {
         let frame = NSRect(origin: NSPoint(x: originX, y: originY), size: panelSize)
 
         if panel == nil {
-            let host = NSHostingController(rootView: StatusBarContentView(viewModel: viewModel))
+            let monitor = sessionMonitor ?? ClaudeSessionMonitor()
+            let host = NSHostingController(rootView: StatusBarContentView(viewModel: viewModel, sessionMonitor: monitor))
             host.view.wantsLayer = true
             let p = StatusBarPanel(contentRect: frame)
             p.contentViewController = host

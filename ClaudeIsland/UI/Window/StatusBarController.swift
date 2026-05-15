@@ -34,6 +34,14 @@ class StatusBarController: DisplaySurface {
     private var animationTimer: Timer?
     private var pulsePhase: Double = 0
 
+    /// True while the panel is mid-fade-out. Used to (a) ignore stacked
+    /// hide() calls during the animation, (b) cancel a pending orderOut if
+    /// the user clicks the icon again before the fade completes.
+    private var isFadingOut: Bool = false
+
+    /// Duration of the panel fade-in/out animation.
+    private let fadeAnimationDuration: TimeInterval = 0.15
+
     init(viewModel: NotchViewModel) {
         self.viewModel = viewModel
     }
@@ -58,11 +66,10 @@ class StatusBarController: DisplaySurface {
         button.action = #selector(handleStatusItemClick)
         button.sendAction(on: .leftMouseDown)
 
-        // Set initial icon
+        // Set initial icon. Animation timer is started on demand by
+        // updateState() once an animated phase appears — keeping idle apps
+        // from waking the runloop 50× per second.
         updateIcon()
-
-        // Start animation timer for processing state
-        startAnimationTimer()
 
         // Observe session state changes
         observeSessionState()
@@ -88,20 +95,41 @@ class StatusBarController: DisplaySurface {
 
     // MARK: - Animation Timer
 
+    /// Phases that drive an actual visual animation in StatusBarFrame.
+    /// `ready` is intentionally excluded — its frame is static.
+    private var needsAnimation: Bool {
+        isProcessing || isCompacting || hasPendingPermission
+    }
+
+    /// Start the pulse timer iff an animated phase is active. Idempotent —
+    /// if the timer is already running it stays running.
     private func startAnimationTimer() {
-        // 流动动画需要持续更新
+        guard animationTimer == nil else { return }
         animationTimer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            // 只有在需要动画的状态才更新
-            if self.isProcessing || self.hasPendingPermission || self.isCompacting || self.isReadyForInput {
-                self.pulsePhase += 0.02
-                if self.pulsePhase > 1.0 {
-                    self.pulsePhase = 0
-                }
-                DispatchQueue.main.async {
-                    self.updateIconAnimated()
-                }
+            guard let self = self, self.needsAnimation else { return }
+            self.pulsePhase += 0.02
+            if self.pulsePhase > 1.0 {
+                self.pulsePhase = 0
             }
+            DispatchQueue.main.async {
+                self.updateIconAnimated()
+            }
+        }
+    }
+
+    private func stopAnimationTimer() {
+        animationTimer?.invalidate()
+        animationTimer = nil
+        pulsePhase = 0
+    }
+
+    /// Match the timer's running state to whether any animated phase is
+    /// active. Called from updateState whenever flags flip.
+    private func syncAnimationTimer() {
+        if needsAnimation {
+            startAnimationTimer()
+        } else {
+            stopAnimationTimer()
         }
     }
 
@@ -139,6 +167,7 @@ class StatusBarController: DisplaySurface {
             sendTaskCompletionNotification(sessionTitle: completedSession?.displayTitle)
         }
 
+        syncAnimationTimer()
         updateIcon()
     }
 
@@ -205,6 +234,14 @@ class StatusBarController: DisplaySurface {
     // MARK: - Click Handling
 
     @objc private func handleStatusItemClick() {
+        // Mid-fade-out: treat the click as "bring it back" instead of
+        // ignoring (panel.isVisible is still true so the toggle below would
+        // re-trigger hidePanel and bounce in place).
+        if isFadingOut {
+            guard let screen = statusItem?.button?.window?.screen ?? NSScreen.main else { return }
+            showPanel(on: screen)
+            return
+        }
         if panel?.isVisible == true {
             hidePanel()
             return
@@ -248,17 +285,43 @@ class StatusBarController: DisplaySurface {
 
         guard let panel = panel else { return }
 
+        // Cancel any in-flight fade-out so the same panel just reappears
+        // smoothly instead of completing its hide and re-showing.
+        isFadingOut = false
+        panel.contentView?.layer?.removeAllAnimations()
+
         // Set frame only once at display time; panel does not follow the menu bar afterwards.
         panel.setFrame(frame, display: false)
-        panel.orderFrontRegardless()
+        if !panel.isVisible {
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+        }
         panel.makeKey()
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = fadeAnimationDuration
+            panel.animator().alphaValue = 1
+        }
 
         addPanelEventMonitor()
     }
 
     private func hidePanel() {
-        panel?.orderOut(nil)
+        guard let panel = panel, panel.isVisible, !isFadingOut else { return }
+        isFadingOut = true
+        // Drop the click monitor right away so clicks during fade-out don't
+        // stack up another hide().
         removePanelEventMonitor()
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = fadeAnimationDuration
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            guard let self = self, self.isFadingOut else { return }
+            self.isFadingOut = false
+            self.panel?.orderOut(nil)
+            self.panel?.alphaValue = 1  // reset so next showPanel starts opaque-friendly
+        })
     }
 
     private func addPanelEventMonitor() {
